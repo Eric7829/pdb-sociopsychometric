@@ -26,12 +26,14 @@ NAMES={'O':'Openness','C':'Conscientiousness','E':'Extraversion','A':'Agreeablen
 SKIP=re.compile(r'^\s*(/\S*|https?://\S+)\s*$')
 
 class OptIns:
-    """Opted-in Discord user IDs, persisted as a JSON list (IDs only)."""
-    def __init__(self,path): self.path=Path(path); self.ids=set(json.loads(self.path.read_text())) if self.path.exists() else set()
+    """Opted-in Discord user IDs, persisted as a JSON list (IDs only) and re-read on every check so edits made outside the bot apply live."""
+    def __init__(self,path): self.path=Path(path)
+    @property
+    def ids(self): return set(json.loads(self.path.read_text())) if self.path.exists() else set()
     def __contains__(self,uid): return uid in self.ids
-    def save(self): self.path.parent.mkdir(parents=True,exist_ok=True); self.path.write_text(json.dumps(sorted(self.ids)))
-    def add(self,uid): self.ids.add(uid); self.save()
-    def remove(self,uid): self.ids.discard(uid); self.save()
+    def save(self,ids): self.path.parent.mkdir(parents=True,exist_ok=True); self.path.write_text(json.dumps(sorted(ids)))
+    def add(self,uid): self.save(self.ids|{uid})
+    def remove(self,uid): self.save(self.ids-{uid})
 
 def user_text(messages,uid,limit=200):
     """The user's own chat lines from (author_id, content) pairs, newest-first as given, skipping commands, bare links and empties."""

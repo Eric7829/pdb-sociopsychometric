@@ -37,3 +37,7 @@ def test_commands_work_as_user_installed_app(tmp_path,monkeypatch):
     bot.main(); cmds={c.name:c for c in seen['tree'].get_commands()}
     assert {'optin','optout','typeme','ship','typetext','Type this message'}<=set(cmds)
     assert all(c.allowed_installs.user and c.allowed_installs.guild and c.allowed_contexts.private_channel for c in cmds.values())
+
+def test_optins_see_ids_written_by_another_process(tmp_path):
+    f=tmp_path/'optin.json'; running=bot.OptIns(f); bot.OptIns(f).add(5)
+    assert 5 in running; running.add(6); assert bot.OptIns(f).ids=={5,6}
