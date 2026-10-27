@@ -9,7 +9,7 @@ enable the Message Content intent and invite the bot with the applications.comma
 Install either way: Add to Server (reads channel history) or Add App to your account (enable User Install under Installation;
 it cannot read history in servers it is not in, so use the "Type this message" context menu or /typetext there).
 
-Commands: /optin, /optout, /typeme [member], /ship a b, /typetext text, and the message menu "Type this message". Anyone can be read until they /optout (/optin undoes it). Messages are fetched from the channel the command runs in,
+Commands: /optin, /optout, /typeme [member], /ship a b, /doppelganger [member], /typetext text, and the message menu "Type this message". Anyone can be read until they /optout (/optin undoes it). Messages are fetched from the channel the command runs in,
 scored in memory and discarded; only opted-out user IDs are written (data/discord/optout.json).
 """
 import argparse
@@ -66,11 +66,33 @@ def card_text(name,r):
     if r.get('short_text') or r.get('not_self_description'): lines.append('_Mostly chat noise, not self-description; take this as astrology._')
     return '\n'.join(lines)
 
+def doppelganger(vec,atlas,k=3):
+    """The k PDB profiles closest to vec by cosine: their crowd-voted MBTI type and Enneagram core only, never their text."""
+    import numpy as np
+    V=atlas['vecs']; s=V@np.asarray(vec,float)/(np.linalg.norm(V,axis=1)*np.linalg.norm(vec))
+    return [{**atlas['labels'][i],'similarity':float(s[i])} for i in np.argsort(-s)[:k]]
+
+def encoder_dir(enc): from pdb_ingest import embed; return ROOT/'data/stage2/emb'/embed.model_slug(enc[2]['model'])/'main'
+
+def load_atlas(db,enc):
+    """Cached profile embeddings of crowd-typed PDB profiles with their modal MBTI and Enneagram votes (labels only)."""
+    import hashlib,numpy as np
+    from run_stage2 import readonly_store
+    from pdb_ingest.encoder_text import encoder_view
+    from pdb_ingest.panel import load_rows,modal
+    store=readonly_store(db); vecs=[]; labels=[]
+    for n,r in load_rows(store.connection,('top','top2')).items():
+        if not r.get('mbti_counts'): continue
+        sha=hashlib.sha256(__import__('json').dumps(encoder_view(store,n),ensure_ascii=False).encode('utf-8')).hexdigest()
+        f=encoder_dir(enc)/f'{n}_{sha[:16]}.npy'
+        if f.exists(): vecs.append(np.load(f)); labels.append({'mbti':modal(r['mbti_counts']),'core':(modal(r['ennea_counts']) or '?')[0] if r.get('ennea_counts') else '?'})
+    return {'vecs':np.array(vecs,float),'labels':labels}
+
 def load_assessor(db):
     from run_stage2 import readonly_store
     from pdb_ingest import embed,panel
     enc=embed.hf_encoder()
-    return panel.cached_assessor(readonly_store(db),enc,db,('top','top2'),ROOT/'data/stage2/emb'/embed.model_slug(enc[2]['model'])/'main')
+    return panel.cached_assessor(readonly_store(db),enc,db,('top','top2'),encoder_dir(enc))
 
 def main():
     import discord
@@ -79,18 +101,22 @@ def main():
     p.add_argument('--db',type=Path,default=ROOT/'data/pdb-top.duckdb'); p.add_argument('--scan',type=int,default=3000,help='channel messages to scan')
     args=p.parse_args()
     token=(ROOT/'DISCORD_BOT_TOKEN.txt').read_text().strip(); optouts=UserIds(ROOT/'data/discord/optout.json')
-    print('loading panel models...'); assessor=load_assessor(args.db)
+    print('loading panel models...'); assessor=load_assessor(args.db); atlas=load_atlas(args.db,assessor.encoder) if assessor else None
     intents=discord.Intents.default(); intents.message_content=True
     client=discord.Client(intents=intents); tree=app_commands.CommandTree(client)
 
     anywhere=lambda c:app_commands.allowed_installs(guilds=True,users=True)(app_commands.allowed_contexts(guilds=True,dms=True,private_channels=True)(c))
     NO_HISTORY=("I can't read this channel: as an account-installed app I'm not a member here. "
                 "Right-click a message → Apps → Type this message, or /typetext, or add me to the server.")
-    async def read(channel,member):
-        """The panel's reading of the member's recent messages here; None when the bot cannot read this channel's history."""
+    async def history(channel,member):
+        """The member's recent messages here as one text; None when the bot cannot read this channel's history."""
         try: msgs=[(m.author.id,m.content) async for m in channel.history(limit=args.scan)]
         except (discord.Forbidden,discord.NotFound,AttributeError): return None
-        return await asyncio.to_thread(assessor.assess,user_text(msgs,member.id) or ' ')
+        return user_text(msgs,member.id) or ' '
+    async def read(channel,member):
+        """The panel's reading of the member's recent messages here; None when the bot cannot read this channel's history."""
+        t=await history(channel,member)
+        return None if t is None else await asyncio.to_thread(assessor.assess,t)
     async def gate(it,*members):
         out=blocked(members,optouts)
         if out: await it.response.send_message(', '.join(out)+' opted out of being typed.',ephemeral=True)
@@ -122,6 +148,20 @@ def main():
     @tree.command(description='Type a block of text you paste (yours, or a character you write)')
     async def typetext(it:discord.Interaction,text:str):
         await it.response.defer(); await it.followup.send(card_text('your text',await asyncio.to_thread(assessor.assess,text)))
+    @anywhere
+    @tree.command(name='doppelganger',description='Find the PDB strangers whose writing is closest to someone\'s recent messages')
+    async def doppelganger_(it:discord.Interaction,member:discord.User=None):
+        member=member or it.user
+        if not await gate(it,member): return
+        await it.response.defer(); t=await history(it.channel,member)
+        if t is None: return await it.followup.send(NO_HISTORY)
+        from pdb_ingest.encoder_text import clean
+        s=clean(t,True)
+        if not s.strip(): return await it.followup.send('Not enough words to find a doppelganger.')
+        vec=await asyncio.to_thread(lambda:assessor.embed_fn([(s,[(0,len(s))])]))
+        m=doppelganger(vec,atlas)
+        await it.followup.send('\n'.join([f'**{member.display_name}\'s PDB doppelgangers** (anonymous strangers, crowd-voted types)']+
+                                          [f'{i+1}. {x["mbti"]} {x["core"]} — similarity {x["similarity"]:.3f}' for i,x in enumerate(m)]))
     @anywhere
     @tree.context_menu(name='Type this message')
     async def type_message(it:discord.Interaction,message:discord.Message):

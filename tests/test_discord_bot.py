@@ -35,7 +35,7 @@ def test_commands_work_as_user_installed_app(tmp_path,monkeypatch):
     monkeypatch.setattr(bot,'ROOT',tmp_path); monkeypatch.setattr(bot,'load_assessor',lambda db:None); monkeypatch.setattr('sys.argv',['bot'])
     monkeypatch.setattr(discord.Client,'run',lambda self,token:seen.update(tree=self._connection._command_tree))
     bot.main(); cmds={c.name:c for c in seen['tree'].get_commands()}
-    assert {'optin','optout','typeme','ship','typetext','Type this message'}<=set(cmds)
+    assert {'optin','optout','typeme','ship','typetext','doppelganger','Type this message'}<=set(cmds)
     assert all(c.allowed_installs.user and c.allowed_installs.guild and c.allowed_contexts.private_channel for c in cmds.values())
 
 def test_optins_see_ids_written_by_another_process(tmp_path):
@@ -47,3 +47,10 @@ def test_everyone_is_readable_until_they_opt_out(tmp_path):
         def __init__(s,i,n): s.id,s.display_name=i,n
     out=bot.UserIds(tmp_path/'optout.json'); out.add(2)
     assert bot.blocked([M(1,'em'),M(2,'LC')],out)==['LC'] and bot.blocked([M(1,'em')],out)==[]
+
+def test_doppelganger_returns_closest_profiles_by_cosine_without_text():
+    import numpy as np
+    atlas={'vecs':np.array([[1,0,0],[0,1,0],[.8,.6,0]],float),'labels':[{'mbti':'INTJ','core':'5'},{'mbti':'ESFP','core':'7'},{'mbti':'ENTJ','core':'8'}]}
+    m=bot.doppelganger([4,3,0],atlas,k=2)
+    assert [x['mbti'] for x in m]==['ENTJ','INTJ'] and abs(m[0]['similarity']-1)<1e-9 and m[1]['similarity']<m[0]['similarity']
+    assert all(set(x)=={'mbti','core','similarity'} for x in m)
