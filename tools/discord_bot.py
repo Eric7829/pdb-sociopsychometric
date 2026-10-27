@@ -6,7 +6,10 @@
 Token: put the bot token in DISCORD_BOT_TOKEN.txt (git-ignored); it is never printed. In the Discord developer portal,
 enable the Message Content intent and invite the bot with the applications.commands and bot scopes (Read Message History).
 
-Commands: /optin, /optout, /typeme [member], /ship a b. Only opted-in members can be read. Messages are fetched from the
+Install either way: Add to Server (reads channel history) or Add App to your account (enable User Install under Installation;
+it cannot read history in servers it is not in, so use the "Type this message" context menu or /typetext there).
+
+Commands: /optin, /optout, /typeme [member], /ship a b, /typetext text, and the message menu "Type this message". Only opted-in members can be read. Messages are fetched from the
 channel the command runs in, scored in memory and discarded; only opted-in user IDs are written (data/discord/optin.json).
 """
 import argparse
@@ -74,30 +77,50 @@ def main():
     intents=discord.Intents.default(); intents.message_content=True
     client=discord.Client(intents=intents); tree=app_commands.CommandTree(client)
 
+    anywhere=lambda c:app_commands.allowed_installs(guilds=True,users=True)(app_commands.allowed_contexts(guilds=True,dms=True,private_channels=True)(c))
+    NO_HISTORY=("I can't read this channel: as an account-installed app I'm not a member here. "
+                "Right-click a message → Apps → Type this message, or /typetext, or add me to the server.")
     async def read(channel,member):
-        msgs=[(m.author.id,m.content) async for m in channel.history(limit=args.scan)]
+        """The panel's reading of the member's recent messages here; None when the bot cannot read this channel's history."""
+        try: msgs=[(m.author.id,m.content) async for m in channel.history(limit=args.scan)]
+        except (discord.Forbidden,discord.NotFound,AttributeError): return None
         return await asyncio.to_thread(assessor.assess,user_text(msgs,member.id) or ' ')
     async def gate(it,*members):
         out=[m for m in members if m.id not in optins]
         if out: await it.response.send_message(', '.join(m.display_name for m in out)+' has not opted in (/optin).',ephemeral=True)
         return not out
 
-    @tree.command(description='Let the bot read your recent messages in this server')
+    @anywhere
+    @tree.command(description='Let the bot read your recent messages')
     async def optin(it:discord.Interaction): optins.add(it.user.id); await it.response.send_message('You are in. /optout any time.',ephemeral=True)
+    @anywhere
     @tree.command(description='Stop the bot reading your messages')
     async def optout(it:discord.Interaction): optins.remove(it.user.id); await it.response.send_message('You are out.',ephemeral=True)
+    @anywhere
     @tree.command(description='Type someone from their recent messages in this channel')
-    async def typeme(it:discord.Interaction,member:discord.Member=None):
+    async def typeme(it:discord.Interaction,member:discord.User=None):
         member=member or it.user
         if not await gate(it,member): return
-        await it.response.defer(); await it.followup.send(card_text(member.display_name,await read(it.channel,member)))
+        await it.response.defer(); r=await read(it.channel,member)
+        await it.followup.send(card_text(member.display_name,r) if r else NO_HISTORY)
+    @anywhere
     @tree.command(name='ship',description='Big Five compatibility of two people')
-    async def ship_(it:discord.Interaction,a:discord.Member,b:discord.Member):
+    async def ship_(it:discord.Interaction,a:discord.User,b:discord.User):
         if not await gate(it,a,b): return
-        await it.response.defer(); ra,rb=await read(it.channel,a),await read(it.channel,b)
+        await it.response.defer(); ra=await read(it.channel,a); rb=await read(it.channel,b) if ra else None
+        if not ra or not rb: return await it.followup.send(NO_HISTORY)
         if 'error' in ra or 'error' in rb: return await it.followup.send('Not enough words from one of them.')
         s=ship(ra['big5'],rb['big5'])
         await it.followup.send('\n'.join([f'**{a.display_name} x {b.display_name}: {s["score"]}%**']+[f'Shared: {x}' for x in s['shared']]+[f'Complementary: {x}' for x in s['complement']]))
+    @anywhere
+    @tree.command(description='Type a block of text you paste (yours, or a character you write)')
+    async def typetext(it:discord.Interaction,text:str):
+        await it.response.defer(); await it.followup.send(card_text('your text',await asyncio.to_thread(assessor.assess,text)))
+    @anywhere
+    @tree.context_menu(name='Type this message')
+    async def type_message(it:discord.Interaction,message:discord.Message):
+        if not await gate(it,message.author): return
+        await it.response.defer(); await it.followup.send(card_text(message.author.display_name,await asyncio.to_thread(assessor.assess,message.content or ' ')))
 
     @client.event
     async def on_ready(): await tree.sync(); print(f'ready as {client.user}')

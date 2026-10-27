@@ -28,3 +28,12 @@ def test_card_text_reports_errors_noise_and_readings():
        'mbti':{'crowd':{'type':'INTP'},'jev':None,'agent':{'type':'ENTJ'}},'enneagram':{'cores':['5','2'],'probabilities':[.6,.4]}}
     t=bot.card_text('cat',r)
     assert 'INTP' in t and 'ENTJ' in t and '5 (60%)' in t and 'A 0' in t and 'noise' in t and 'contested' in t
+
+def test_commands_work_as_user_installed_app(tmp_path,monkeypatch):
+    discord=__import__('pytest').importorskip('discord')
+    (tmp_path/'DISCORD_BOT_TOKEN.txt').write_text('t'); seen={}
+    monkeypatch.setattr(bot,'ROOT',tmp_path); monkeypatch.setattr(bot,'load_assessor',lambda db:None); monkeypatch.setattr('sys.argv',['bot'])
+    monkeypatch.setattr(discord.Client,'run',lambda self,token:seen.update(tree=self._connection._command_tree))
+    bot.main(); cmds={c.name:c for c in seen['tree'].get_commands()}
+    assert {'optin','optout','typeme','ship','typetext','Type this message'}<=set(cmds)
+    assert all(c.allowed_installs.user and c.allowed_installs.guild and c.allowed_contexts.private_channel for c in cmds.values())
