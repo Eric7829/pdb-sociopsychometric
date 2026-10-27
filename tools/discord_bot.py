@@ -1,0 +1,106 @@
+"""A Discord bot that types opted-in server members from their recent chat with the panel's local models.
+
+  pip install -e '.[bot]'
+  python tools/discord_bot.py --db data/pdb-top.duckdb
+
+Token: put the bot token in DISCORD_BOT_TOKEN.txt (git-ignored); it is never printed. In the Discord developer portal,
+enable the Message Content intent and invite the bot with the applications.commands and bot scopes (Read Message History).
+
+Commands: /optin, /optout, /typeme [member], /ship a b. Only opted-in members can be read. Messages are fetched from the
+channel the command runs in, scored in memory and discarded; only opted-in user IDs are written (data/discord/optin.json).
+"""
+import argparse
+import asyncio
+import json
+from pathlib import Path
+import re
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+
+ROOT=Path(__file__).resolve().parents[1]
+NAMES={'O':'Openness','C':'Conscientiousness','E':'Extraversion','A':'Agreeableness','N':'Neuroticism'}
+SKIP=re.compile(r'^\s*(/\S*|https?://\S+)\s*$')
+
+class OptIns:
+    """Opted-in Discord user IDs, persisted as a JSON list (IDs only)."""
+    def __init__(self,path): self.path=Path(path); self.ids=set(json.loads(self.path.read_text())) if self.path.exists() else set()
+    def __contains__(self,uid): return uid in self.ids
+    def save(self): self.path.parent.mkdir(parents=True,exist_ok=True); self.path.write_text(json.dumps(sorted(self.ids)))
+    def add(self,uid): self.ids.add(uid); self.save()
+    def remove(self,uid): self.ids.discard(uid); self.save()
+
+def user_text(messages,uid,limit=200):
+    """The user's own chat lines from (author_id, content) pairs, newest-first as given, skipping commands, bare links and empties."""
+    out=[c.strip() for a,c in messages if a==uid and c and c.strip() and not SKIP.match(c)]
+    return '\n'.join(out[:limit])
+
+def ship(a,b):
+    """Compatibility from two big5 dicts ({domain: {'percentile': p}}): similarity score 0-100, shared extremes, complements."""
+    from statistics import NormalDist
+    z=lambda p:NormalDist().inv_cdf(min(max(p/100,.005),.995))
+    pa,pb={d:a[d]['percentile'] for d in NAMES},{d:b[d]['percentile'] for d in NAMES}
+    dist=sum((z(pa[d])-z(pb[d]))**2 for d in NAMES)**.5
+    shared=[f'both very {"low" if pa[d]<=10 else "high"} {NAMES[d]}' for d in NAMES if (pa[d]<=10 and pb[d]<=10) or (pa[d]>=90 and pb[d]>=90)]
+    complement=[f'{NAMES[d]} ({pa[d]:.0f} vs {pb[d]:.0f})' for d in NAMES if abs(pa[d]-pb[d])>=60]
+    return {'score':round(100*2.718281828**(-dist/4)),'shared':shared,'complement':complement}
+
+def card_text(name,r):
+    """The panel's reading as a Discord message."""
+    if 'error' in r: return f'**{name}**: {r["error"]}'
+    m=r['mbti']; reads={k:m[k]['type'] for k in ('crowd','jev','agent') if m.get(k)}
+    e=r['enneagram']; top=sorted(zip(e.get('cores',[]),e.get('probabilities',[])),key=lambda x:-x[1])[:2]
+    lines=[f'**{name}** ({r["words"]} words)',
+           'MBTI: '+', '.join(f'{k} reader says {t}' for k,t in reads.items())+(' — contested territory' if len(set(reads.values()))>1 else ''),
+           'Enneagram: '+(', '.join(f'{c} ({p:.0%})' for c,p in top) if top else e.get('unavailable','n/a')),
+           'Big Five: '+' '.join(f'{d} {r["big5"][d]["percentile"]:.0f}' for d in NAMES)]
+    if r.get('short_text') or r.get('not_self_description'): lines.append('_Mostly chat noise, not self-description; take this as astrology._')
+    return '\n'.join(lines)
+
+def load_assessor(db):
+    from run_stage2 import readonly_store
+    from pdb_ingest import embed,panel
+    enc=embed.hf_encoder()
+    return panel.cached_assessor(readonly_store(db),enc,db,('top','top2'),ROOT/'data/stage2/emb'/embed.model_slug(enc[2]['model'])/'main')
+
+def main():
+    import discord
+    from discord import app_commands
+    p=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--db',type=Path,default=ROOT/'data/pdb-top.duckdb'); p.add_argument('--scan',type=int,default=3000,help='channel messages to scan')
+    args=p.parse_args()
+    token=(ROOT/'DISCORD_BOT_TOKEN.txt').read_text().strip(); optins=OptIns(ROOT/'data/discord/optin.json')
+    print('loading panel models...'); assessor=load_assessor(args.db)
+    intents=discord.Intents.default(); intents.message_content=True
+    client=discord.Client(intents=intents); tree=app_commands.CommandTree(client)
+
+    async def read(channel,member):
+        msgs=[(m.author.id,m.content) async for m in channel.history(limit=args.scan)]
+        return await asyncio.to_thread(assessor.assess,user_text(msgs,member.id) or ' ')
+    async def gate(it,*members):
+        out=[m for m in members if m.id not in optins]
+        if out: await it.response.send_message(', '.join(m.display_name for m in out)+' has not opted in (/optin).',ephemeral=True)
+        return not out
+
+    @tree.command(description='Let the bot read your recent messages in this server')
+    async def optin(it:discord.Interaction): optins.add(it.user.id); await it.response.send_message('You are in. /optout any time.',ephemeral=True)
+    @tree.command(description='Stop the bot reading your messages')
+    async def optout(it:discord.Interaction): optins.remove(it.user.id); await it.response.send_message('You are out.',ephemeral=True)
+    @tree.command(description='Type someone from their recent messages in this channel')
+    async def typeme(it:discord.Interaction,member:discord.Member=None):
+        member=member or it.user
+        if not await gate(it,member): return
+        await it.response.defer(); await it.followup.send(card_text(member.display_name,await read(it.channel,member)))
+    @tree.command(name='ship',description='Big Five compatibility of two people')
+    async def ship_(it:discord.Interaction,a:discord.Member,b:discord.Member):
+        if not await gate(it,a,b): return
+        await it.response.defer(); ra,rb=await read(it.channel,a),await read(it.channel,b)
+        if 'error' in ra or 'error' in rb: return await it.followup.send('Not enough words from one of them.')
+        s=ship(ra['big5'],rb['big5'])
+        await it.followup.send('\n'.join([f'**{a.display_name} x {b.display_name}: {s["score"]}%**']+[f'Shared: {x}' for x in s['shared']]+[f'Complementary: {x}' for x in s['complement']]))
+
+    @client.event
+    async def on_ready(): await tree.sync(); print(f'ready as {client.user}')
+    client.run(token)
+
+if __name__=='__main__': main()
