@@ -225,11 +225,13 @@ class Assessor:
             """Multiclass Enneagram-core head; (None, n, reason) when the data cannot support it."""
             sub=[n for n in ids if label(rows[n])]; D,E=data(sub); y=np.array([label(rows[n])[0] for n in sub]); counts=Counter(y)
             if len(counts)<2: return None,len(sub),f'only one class in training data ({next(iter(counts),"none")})'
-            mt=make_pipeline(tfidf(),LogisticRegression(C=4,max_iter=3000)); me=make_pipeline(StandardScaler(),LogisticRegression(C=ENCODER_TYPE_C,max_iter=3000))
+            # Class-balanced: unweighted, the head called 39% of profiles 5 and recognised 3% of real 2s (1s 0%, 3s 1%).
+            mt=make_pipeline(tfidf(),LogisticRegression(C=4,class_weight='balanced',max_iter=3000)); me=make_pipeline(StandardScaler(),LogisticRegression(C=ENCODER_TYPE_C,class_weight='balanced',max_iter=3000))
             scv=StratifiedKFold(max(2,min(folds,min(counts.values()))),shuffle=True,random_state=0)
             p=(cross_val_predict(mt,D,y,cv=scv,method='predict_proba')+cross_val_predict(me,E,y,cv=scv,method='predict_proba'))/2
             cores=sorted(counts)
-            cv_=({'top1':float(np.mean(np.array(cores)[p.argmax(1)]==y)),'chance':max(counts.values())/len(y),'n':len(y)})
+            yh=np.array(cores)[p.argmax(1)]
+            cv_=({'top1':float(np.mean(yh==y)),'macro_recall':float(np.mean([np.mean(yh[y==c]==c) for c in cores])),'chance':max(counts.values())/len(y),'n':len(y)})
             return (mt.fit(D,y),me.fit(E,y),cores,cv_),len(sub),None
         crowd_core=lambda r:modal(r['ennea_counts']) if 'ennea_counts' in r else None
         a=json.loads(SHORT_TEXT.read_text(encoding='utf-8')) if SHORT_TEXT.exists() else {}

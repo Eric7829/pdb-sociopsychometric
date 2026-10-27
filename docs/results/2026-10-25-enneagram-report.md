@@ -340,3 +340,16 @@ single pasted text it saturated. Found through a synthesized L (Death Note) self
 | C = .003 (now, `ENCODER_TYPE_C`) | 23.6% | 20.3% | 2.089 | 5% |
 
 After the fix the L essay reads 5 (30%), 4 (21%), matching PDB's 5w4 core and wing. MBTI readings are unchanged.
+
+## 8. Class-balanced Enneagram heads
+
+Cross-validated (774 crowd-typed profiles), the unweighted crowd-core head called 39% of profiles 5 (true share 19%) and almost never named the rarer cores: recall 3% for 2s, 0% for 1s, 1% for 3s. Both halves (TF-IDF and encoder) now train with `class_weight='balanced'`.
+
+| Crowd-core head | Top-1 | Macro recall | Recall of 2 |
+|---|---|---|---|
+| Unweighted | 23.6% | 16.9% | 3% |
+| Balanced (shipped) | 21.1% | 20.9% | 24% |
+
+Chance (always the modal core) is 18.6%. The agent-core head under balancing: top-1 30.2%, macro recall 27.1% (chance 20%). The trade mirrors the MBTI prior-neutral headline: a few points of top-1 for a head that names every core.
+
+It does not rescue synthetic character self-descriptions. Of five PDB-typed 2s written in first person (Molly Weasley, Mitsuri, Sam Gamgee, Hagrid, Ochaco), only Mitsuri reads 2 (34%); the rest read 4, 6, 8 or 1. The model learned how PDB's real 2s write in their profiles, which is not the archetypal helper voice.
