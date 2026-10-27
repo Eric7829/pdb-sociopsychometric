@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import random
 import threading
 import urllib.request
@@ -95,8 +96,15 @@ async def test_cached_assessor_trains_once_and_reloads(tmp_path,monkeypatch):
     with store:
         a=panel.cached_assessor(store,(None,None,{'model':'fake'}),db,('top',),None,embed_fn=fake_embed,folds=4)
         b=panel.cached_assessor(store,(None,None,{'model':'fake'}),db,('top',),None,embed_fn=fake_embed,folds=4)
-    assert a.loaded_from is None and b.loaded_from and len(list((tmp_path/'models').glob('*.pkl')))==1
+        before=panel.fingerprint(db,('top',),'fake'); db.write_bytes(b'changed')
+        c=panel.cached_assessor(store,(None,None,{'model':'fake'}),db,('top',),None,embed_fn=fake_embed,folds=4)
+    assert a.loaded_from is None and b.loaded_from
     text='I love to lead and plan, I organize teams.'
     assert a.assess(text)['mbti']['crowd']['type']==b.assess(text)['mbti']['crowd']['type']
-    before=panel.fingerprint(db,('top',),'fake'); db.write_bytes(b'changed')
-    assert panel.fingerprint(db,('top',),'fake')!=before   # any database change retrains
+    assert panel.fingerprint(db,('top',),'fake')!=before   # any database change retrains, never loads the stale model
+    assert c.loaded_from is None and [p.stem for p in (tmp_path/'models').glob('*.pkl')]==[panel.fingerprint(db,('top',),'fake')]
+    src=tmp_path/'src'; src.mkdir()
+    for name in ('panel.py','embed.py','encoder_text.py'): (src/name).write_bytes((Path(panel.__file__).with_name(name)).read_bytes())
+    monkeypatch.setattr(panel,'__file__',str(src/'panel.py')); before=panel.fingerprint(db,('top',),'fake')
+    (src/'panel.py').write_text('changed')
+    assert panel.fingerprint(db,('top',),'fake')!=before   # editing the panel's own code retrains too
