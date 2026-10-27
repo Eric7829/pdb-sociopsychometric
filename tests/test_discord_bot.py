@@ -5,8 +5,8 @@ spec=importlib.util.spec_from_file_location('discord_bot',Path(__file__).resolve
 bot=importlib.util.module_from_spec(spec); spec.loader.exec_module(bot)
 
 def test_optins_persist_ids_only(tmp_path):
-    f=tmp_path/'optin.json'; o=bot.OptIns(f); o.add(42); o.add(7); o.remove(7)
-    assert 42 in bot.OptIns(f) and 7 not in bot.OptIns(f)
+    f=tmp_path/'optin.json'; o=bot.UserIds(f); o.add(42); o.add(7); o.remove(7)
+    assert 42 in bot.UserIds(f) and 7 not in bot.UserIds(f)
     assert f.read_text()=='[42]'
 
 def test_user_text_keeps_own_chat_only():
@@ -39,5 +39,11 @@ def test_commands_work_as_user_installed_app(tmp_path,monkeypatch):
     assert all(c.allowed_installs.user and c.allowed_installs.guild and c.allowed_contexts.private_channel for c in cmds.values())
 
 def test_optins_see_ids_written_by_another_process(tmp_path):
-    f=tmp_path/'optin.json'; running=bot.OptIns(f); bot.OptIns(f).add(5)
-    assert 5 in running; running.add(6); assert bot.OptIns(f).ids=={5,6}
+    f=tmp_path/'optin.json'; running=bot.UserIds(f); bot.UserIds(f).add(5)
+    assert 5 in running; running.add(6); assert bot.UserIds(f).ids=={5,6}
+
+def test_everyone_is_readable_until_they_opt_out(tmp_path):
+    class M:
+        def __init__(s,i,n): s.id,s.display_name=i,n
+    out=bot.UserIds(tmp_path/'optout.json'); out.add(2)
+    assert bot.blocked([M(1,'em'),M(2,'LC')],out)==['LC'] and bot.blocked([M(1,'em')],out)==[]

@@ -1,4 +1,4 @@
-"""A Discord bot that types opted-in server members from their recent chat with the panel's local models.
+"""A Discord bot that types server members from their recent chat with the panel's local models.
 
   pip install -e '.[bot]'
   python tools/discord_bot.py --db data/pdb-top.duckdb
@@ -9,8 +9,8 @@ enable the Message Content intent and invite the bot with the applications.comma
 Install either way: Add to Server (reads channel history) or Add App to your account (enable User Install under Installation;
 it cannot read history in servers it is not in, so use the "Type this message" context menu or /typetext there).
 
-Commands: /optin, /optout, /typeme [member], /ship a b, /typetext text, and the message menu "Type this message". Only opted-in members can be read. Messages are fetched from the
-channel the command runs in, scored in memory and discarded; only opted-in user IDs are written (data/discord/optin.json).
+Commands: /optin, /optout, /typeme [member], /ship a b, /typetext text, and the message menu "Type this message". Anyone can be read until they /optout (/optin undoes it). Messages are fetched from the channel the command runs in,
+scored in memory and discarded; only opted-out user IDs are written (data/discord/optout.json).
 """
 import argparse
 import asyncio
@@ -25,8 +25,8 @@ ROOT=Path(__file__).resolve().parents[1]
 NAMES={'O':'Openness','C':'Conscientiousness','E':'Extraversion','A':'Agreeableness','N':'Neuroticism'}
 SKIP=re.compile(r'^\s*(/\S*|https?://\S+)\s*$')
 
-class OptIns:
-    """Opted-in Discord user IDs, persisted as a JSON list (IDs only) and re-read on every check so edits made outside the bot apply live."""
+class UserIds:
+    """Discord user IDs (the opt-out list), persisted as a JSON list (IDs only) and re-read on every check so edits made outside the bot apply live."""
     def __init__(self,path): self.path=Path(path)
     @property
     def ids(self): return set(json.loads(self.path.read_text())) if self.path.exists() else set()
@@ -34,6 +34,10 @@ class OptIns:
     def save(self,ids): self.path.parent.mkdir(parents=True,exist_ok=True); self.path.write_text(json.dumps(sorted(ids)))
     def add(self,uid): self.save(self.ids|{uid})
     def remove(self,uid): self.save(self.ids-{uid})
+
+def blocked(members,optouts):
+    """Display names of members on the opt-out list."""
+    return [m.display_name for m in members if m.id in optouts]
 
 def user_text(messages,uid,limit=200):
     """The user's own chat lines from (author_id, content) pairs, newest-first as given, skipping commands, bare links and empties."""
@@ -74,7 +78,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--db',type=Path,default=ROOT/'data/pdb-top.duckdb'); p.add_argument('--scan',type=int,default=3000,help='channel messages to scan')
     args=p.parse_args()
-    token=(ROOT/'DISCORD_BOT_TOKEN.txt').read_text().strip(); optins=OptIns(ROOT/'data/discord/optin.json')
+    token=(ROOT/'DISCORD_BOT_TOKEN.txt').read_text().strip(); optouts=UserIds(ROOT/'data/discord/optout.json')
     print('loading panel models...'); assessor=load_assessor(args.db)
     intents=discord.Intents.default(); intents.message_content=True
     client=discord.Client(intents=intents); tree=app_commands.CommandTree(client)
@@ -88,16 +92,16 @@ def main():
         except (discord.Forbidden,discord.NotFound,AttributeError): return None
         return await asyncio.to_thread(assessor.assess,user_text(msgs,member.id) or ' ')
     async def gate(it,*members):
-        out=[m for m in members if m.id not in optins]
-        if out: await it.response.send_message(', '.join(m.display_name for m in out)+' has not opted in (/optin).',ephemeral=True)
+        out=blocked(members,optouts)
+        if out: await it.response.send_message(', '.join(out)+' opted out of being typed.',ephemeral=True)
         return not out
 
     @anywhere
-    @tree.command(description='Let the bot read your recent messages')
-    async def optin(it:discord.Interaction): optins.add(it.user.id); await it.response.send_message('You are in. /optout any time.',ephemeral=True)
+    @tree.command(description='Let the bot type you again (undo /optout)')
+    async def optin(it:discord.Interaction): optouts.remove(it.user.id); await it.response.send_message('You can be typed again. /optout any time.',ephemeral=True)
     @anywhere
-    @tree.command(description='Stop the bot reading your messages')
-    async def optout(it:discord.Interaction): optins.remove(it.user.id); await it.response.send_message('You are out.',ephemeral=True)
+    @tree.command(description='Stop anyone typing you with this bot')
+    async def optout(it:discord.Interaction): optouts.add(it.user.id); await it.response.send_message('Nobody can type you now. /optin to undo.',ephemeral=True)
     @anywhere
     @tree.command(description='Type someone from their recent messages in this channel')
     async def typeme(it:discord.Interaction,member:discord.User=None):
