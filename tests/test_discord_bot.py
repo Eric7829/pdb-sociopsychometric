@@ -25,9 +25,30 @@ def test_ship_scores_similarity_and_names_shared_extremes_and_complements():
 def test_card_text_reports_errors_noise_and_readings():
     assert 'No words' in bot.card_text('cat',{'error':'No words left after removing typology labels.'})
     r={'words':120,'short_text':True,'not_self_description':['little first-person language'],'big5':pct(A=0),
-       'mbti':{'crowd':{'type':'INTP'},'jev':None,'agent':{'type':'ENTJ'}},'enneagram':{'cores':['5','2'],'probabilities':[.6,.4]}}
+       'mbti':{'crowd':reader('INTP',.3,{'EI':.2,'SN':.2,'TF':.8,'JP':.2}),'jev':None,'agent':reader('ENTJ',.4,{'EI':.8,'SN':.2,'TF':.8,'JP':.8})},
+       'enneagram':{'cores':['5','2'],'probabilities':[.6,.4]}}
     t=bot.card_text('cat',r)
-    assert 'INTP' in t and 'ENTJ' in t and '5 (60%)' in t and 'A 0' in t and 'noise' in t and 'contested' in t
+    assert 'INTP' in t and 'ENTJ (40%)' in t and '5 (60%)' in t and 'A 0' in t and 'noise' in t and 'contested' in t
+
+def reader(t,p,letters): return {'type':t,'top':[{'type':t,'p':p}],'letters':letters}
+
+def test_card_text_shows_best_guess_letters_and_agent_confidence():
+    r={'words':242,'big5':pct(A=50),'enneagram':{'cores':[],'probabilities':[]},
+       'mbti':{'crowd':reader('ENFJ',.12,{'EI':.48,'SN':.42,'TF':.48,'JP':.61}),'jev':reader('ENFP',.1,{'EI':.51,'SN':.49,'TF':.32,'JP':.55}),
+               'agent':reader('INFP',.31,{'EI':.33,'SN':.19,'TF':.26,'JP':.23})}}
+    t=bot.card_text('text',r)
+    assert 'crowd reader says INFJ' in t and 'jev reader says ENFJ' in t and 'agent reader says INFP (31%)' in t
+    assert 'contested' in t   # crowd leans J, agent leans P
+    r['mbti']['crowd']['letters']['JP']=.5
+    assert 'contested' not in bot.card_text('text',r)   # coin-flip letters never conflict
+    r['mbti']['agent']=reader('INFJ',.2,{'EI':.45,'SN':.2,'TF':.2,'JP':.8})
+    assert 'agent reader says INFJ (20%)' in bot.card_text('text',r)
+
+def test_card_png_draws_a_chart():
+    r={'words':242,'big5':pct(O=80,N=71),'enneagram':{'cores':['6','4','5'],'probabilities':[.18,.17,.1]},
+       'mbti':{'crowd':reader('INFJ',.12,{'EI':.48,'SN':.42,'TF':.48,'JP':.61}),'jev':None,'agent':reader('INFP',.31,{'EI':.33,'SN':.19,'TF':.26,'JP':.23})}}
+    b=bot.card_png('cat',r).getvalue()
+    assert b.startswith(b'\x89PNG') and len(b)>10000
 
 def test_commands_work_as_user_installed_app(tmp_path,monkeypatch):
     discord=__import__('pytest').importorskip('discord')

@@ -23,6 +23,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 
 ROOT=Path(__file__).resolve().parents[1]
 NAMES={'O':'Openness','C':'Conscientiousness','E':'Extraversion','A':'Agreeableness','N':'Neuroticism'}
+LETTERS=(('E','I'),('S','N'),('T','F'),('J','P'))   # panel.LETTERS; letters[a+b] is P(a)
 SKIP=re.compile(r'^\s*(/\S*|https?://\S+)\s*$')
 
 class UserIds:
@@ -54,17 +55,58 @@ def ship(a,b):
     complement=[f'{NAMES[d]} ({pa[d]:.0f} vs {pb[d]:.0f})' for d in NAMES if abs(pa[d]-pb[d])>=60]
     return {'score':round(100*2.718281828**(-dist/4)),'shared':shared,'complement':complement}
 
+def leaning(m,lo=.4,hi=.6):
+    """A reader's letters, with any it is only 40-60% sure of shown as x."""
+    return ''.join('x' if lo<=m['letters'][a+b]<=hi else a if m['letters'][a+b]>.5 else b for a,b in LETTERS)
+
+def contested(types):
+    """Two readers lean opposite ways on some letter (x letters never conflict)."""
+    return any(len(set(t[i] for t in types)-{'x'})>1 for i in range(4))
+
 def card_text(name,r):
     """The panel's reading as a Discord message."""
     if 'error' in r: return f'**{name}**: {r["error"]}'
-    m=r['mbti']; reads={k:m[k]['type'] for k in ('crowd','jev','agent') if m.get(k)}
+    m=r['mbti']; reads={k:leaning(m[k],.5,.5) for k in ('crowd','jev','agent') if m.get(k)}
+    if 'agent' in reads: t,p=m['agent']['top'][0]['type'],m['agent']['top'][0]['p']; reads['agent']+=f' ({p:.0%})' if t==reads['agent'] else f' ({t} {p:.0%})'
     e=r['enneagram']; top=sorted(zip(e.get('cores',[]),e.get('probabilities',[])),key=lambda x:-x[1])[:2]
     lines=[f'**{name}** ({r["words"]} words)',
-           'MBTI: '+', '.join(f'{k} reader says {t}' for k,t in reads.items())+(' — contested territory' if len(set(reads.values()))>1 else ''),
+           'MBTI: '+', '.join(f'{k} reader says {t}' for k,t in reads.items())+(' — contested territory' if contested([leaning(m[k]) for k in reads]) else ''),
            'Enneagram: '+(', '.join(f'{c} ({p:.0%})' for c,p in top) if top else e.get('unavailable','n/a')),
            'Big Five: '+' '.join(f'{d} {r["big5"][d]["percentile"]:.0f}' for d in NAMES)]
     if r.get('short_text') or r.get('not_self_description'): lines.append('_Mostly chat noise, not self-description; take this as astrology._')
     return '\n'.join(lines)
+
+def card_png(name,r):
+    """The panel's reading as a PNG chart (BytesIO): MBTI letter odds per reader, Enneagram cores, Big Five percentiles."""
+    import io,matplotlib
+    matplotlib.use('Agg'); import matplotlib.pyplot as plt
+    bg,fg,dim='#1e1f22','#dbdee1','#80848e'; col={'crowd':'#5865f2','jev':'#eb459e','agent':'#57f287'}
+    m=r['mbti']; reads=[k for k in ('crowd','jev','agent') if m.get(k)]
+    fig,ax=plt.subplots(3,1,figsize=(8,10),gridspec_kw={'height_ratios':[4,2.2,2.2]},facecolor=bg)
+    for a in ax:
+        a.set_facecolor(bg); a.tick_params(colors=fg); [sp.set_visible(False) for sp in a.spines.values()]
+    a=ax[0]; h=.8/max(len(reads),1)
+    for j,k in enumerate(reads):
+        v=[.5-m[k]['letters'][x+y] for x,y in LETTERS]; y=[i+j*h-.4+h/2 for i in range(4)]
+        a.barh(y,v,h*.9,color=col[k],label=f'{k}: {leaning(m[k],.5,.5)}')
+        for yy,vv in zip(y,v): a.text(vv+(.01 if vv>=0 else -.01),yy,f'{abs(vv)+.5:.0%}',va='center',ha='left' if vv>=0 else 'right',color=fg,fontsize=8)
+    a.axvline(0,color=dim,lw=1); a.set_xlim(-.55,.55); a.set_yticks(range(4)); a.set_yticklabels([x for x,_ in LETTERS]); a.invert_yaxis()
+    t=a.secondary_yaxis('right'); t.set_yticks(range(4)); t.set_yticklabels([y for _,y in LETTERS]); t.tick_params(colors=fg); t.spines['right'].set_visible(False)
+    a.set_xticks([-.5,-.25,0,.25,.5]); a.set_xticklabels(['100%','75%','50%','75%','100%'])
+    a.set_title('MBTI: how sure each reader is per letter',color=fg,loc='left'); a.legend(facecolor=bg,edgecolor=dim,labelcolor=fg,loc='upper center',bbox_to_anchor=(.5,-.1),ncol=3,fontsize=9)
+    e=r['enneagram']; top=sorted(zip(e.get('cores',[]),e.get('probabilities',[])),key=lambda x:-x[1])
+    a=ax[1]
+    if top:
+        a.bar([c for c,_ in top],[p for _,p in top],color=['#fee75c']+['#4e5058']*(len(top)-1))
+        a.axhline(1/len(top),color=dim,ls='--',lw=1); a.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1,0))
+    else: a.text(.5,.5,e.get('unavailable','n/a'),ha='center',color=dim,transform=a.transAxes)
+    a.set_title('Enneagram core (dashed = chance)',color=fg,loc='left')
+    a=ax[2]; pc=[r['big5'][d]['percentile'] for d in NAMES]
+    a.barh(list(NAMES.values()),pc,color=['#ed4245' if p>=80 or p<=20 else '#5865f2' for p in pc]); a.axvline(50,color=dim,ls='--',lw=1)
+    for i,p in enumerate(pc): a.text(p+1,i,f'{p:.0f}',va='center',color=fg,fontsize=9)
+    a.set_xlim(0,105); a.invert_yaxis(); a.set_title('Big Five percentile vs PDB profiles',color=fg,loc='left')
+    fig.suptitle(f'{name} ({r["words"]} words)',color=fg,fontsize=14,x=.02,ha='left'); fig.tight_layout()
+    b=io.BytesIO(); fig.savefig(b,format='png',dpi=110,facecolor=bg); plt.close(fig); b.seek(0); return b
 
 def doppelganger(vec,atlas,k=3):
     """The k PDB profiles closest to vec by cosine: their crowd-voted MBTI type and Enneagram core only, never their text."""
@@ -117,6 +159,9 @@ def main():
         """The panel's reading of the member's recent messages here; None when the bot cannot read this channel's history."""
         t=await history(channel,member)
         return None if t is None else await asyncio.to_thread(assessor.assess,t)
+    async def send_card(it,name,r):
+        if not r or 'error' in r: return await it.followup.send(card_text(name,r) if r else NO_HISTORY)
+        await it.followup.send(card_text(name,r),file=discord.File(await asyncio.to_thread(card_png,name,r),'card.png'))
     async def gate(it,*members):
         out=blocked(members,optouts)
         if out: await it.response.send_message(', '.join(out)+' opted out of being typed.',ephemeral=True)
@@ -133,8 +178,7 @@ def main():
     async def typeme(it:discord.Interaction,member:discord.User=None):
         member=member or it.user
         if not await gate(it,member): return
-        await it.response.defer(); r=await read(it.channel,member)
-        await it.followup.send(card_text(member.display_name,r) if r else NO_HISTORY)
+        await it.response.defer(); await send_card(it,member.display_name,await read(it.channel,member))
     @anywhere
     @tree.command(name='ship',description='Big Five compatibility of two people')
     async def ship_(it:discord.Interaction,a:discord.User,b:discord.User):
@@ -147,7 +191,7 @@ def main():
     @anywhere
     @tree.command(description='Type a block of text you paste (yours, or a character you write)')
     async def typetext(it:discord.Interaction,text:str):
-        await it.response.defer(); await it.followup.send(card_text('your text',await asyncio.to_thread(assessor.assess,text)))
+        await it.response.defer(); await send_card(it,'your text',await asyncio.to_thread(assessor.assess,text))
     @anywhere
     @tree.command(name='doppelganger',description='Find the PDB strangers whose writing is closest to someone\'s recent messages')
     async def doppelganger_(it:discord.Interaction,member:discord.User=None):
@@ -166,7 +210,7 @@ def main():
     @tree.context_menu(name='Type this message')
     async def type_message(it:discord.Interaction,message:discord.Message):
         if not await gate(it,message.author): return
-        await it.response.defer(); await it.followup.send(card_text(message.author.display_name,await asyncio.to_thread(assessor.assess,message.content or ' ')))
+        await it.response.defer(); await send_card(it,message.author.display_name,await asyncio.to_thread(assessor.assess,message.content or ' '))
 
     @client.event
     async def on_ready(): await tree.sync(); print(f'ready as {client.user}')
