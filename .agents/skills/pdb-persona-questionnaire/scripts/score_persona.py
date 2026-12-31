@@ -24,10 +24,17 @@ AI_SLOP_PHRASES = [
 ]
 
 
+CASE_SENSITIVE_PATTERNS = {
+    r'\b[IE][NS][TF][JP](?:-[AT])?\b',
+    r'\b(?:Ni|Ne|Si|Se|Ti|Te|Fi|Fe)\b',
+    r'\b(?:LII|ILE|ESE|SEI|EIE|IEI|SLE|LSI|SEE|ILI|LIE|ESI|LSE|EII|IEE|SLI)\b',
+}
+
+
 def audit_hygiene(text: str) -> dict:
     leaks = []
     for pat in TYPOLOGY_PATTERNS:
-        flags = 0 if pat.startswith(r'\b(?:Ni|') or pat.startswith(r'\b[IE]') else re.I
+        flags = 0 if pat in CASE_SENSITIVE_PATTERNS else re.I
         for m in re.finditer(pat, text, flags=flags):
             leaks.append(m.group(0))
     leaks = sorted(set(leaks))
