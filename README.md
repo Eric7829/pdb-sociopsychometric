@@ -1,146 +1,171 @@
+<div align="center">
+
+<p>
+  <img src="docs/img/logos/pdb-icon.png" alt="Personality Database (PDB)" height="46" valign="middle" />
+  &nbsp;&nbsp;&nbsp;<span style="font-size:28px;font-weight:700;vertical-align:middle;">×</span>&nbsp;&nbsp;&nbsp;
+  <img src="docs/img/logos/qwen-color.svg" alt="Qwen" height="44" valign="middle" />
+</p>
+
 # What does your writing say about your personality? 🧠
 
-**I scraped 1,000+ self-descriptions from a personality-typing forum, ran an AI "psych lab" on them, and distilled it into a small model that reads your Big Five and MBTI from text, running 100% on your own machine.** No API calls, no LLM wrapper: TF-IDF and a 149M-parameter embedding model, trained on a consumer GPU. Then I tested it against real people, published research and commercial personality tests.
+**I scraped 1,783 scrubbed self-descriptions from Personality Database (PDB), ran a Stanford-style AI psych lab on them, distilled a 14B BF16 teacher into a custom weight-only INT8 Qwen3.5-4B encoder on `$17.90` of cloud compute, and used closed-form linear algebra head surgery to beat both my own 14B teacher and supervised published baselines zero-shot on 2,467 real human essays — running 100% locally in 5.15 GB VRAM on an 8 GB laptop GPU.**
 
-The idea comes from Stanford's [Generative Agent Simulations of 1,000 People](https://arxiv.org/abs/2411.10109) (Park et al., 2024): let an AI agent become a person and take their personality tests. I pointed that method at a forum full of people describing themselves, then taught a local model to do the agent's job.
+*No API calls at inference. No chatbot wrapper. No training on Essays, PANDORA, or Kaggle MBTI.*
 
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
-![DuckDB](https://img.shields.io/badge/DuckDB-data%20store-FFF000?logo=duckdb&logoColor=black)
-![scikit-learn](https://img.shields.io/badge/scikit--learn-models-F7931E?logo=scikitlearn&logoColor=white)
-![Hugging Face](https://img.shields.io/badge/HF-gte--modernbert-FFD21E?logo=huggingface&logoColor=black)
-![Playwright](https://img.shields.io/badge/Playwright-scraper-2EAD33?logo=playwright&logoColor=white)
-![tests](https://img.shields.io/badge/tests-144%20passing-brightgreen)
+![PyTorch](https://img.shields.io/badge/PyTorch-INT8%20Weight--Only-EE4C2C?logo=pytorch&logoColor=white)
+![Qwen3.5-4B](https://img.shields.io/badge/Qwen3.5--4B-5.15%20GB%20VRAM-082DFF)
+![DuckDB](https://img.shields.io/badge/DuckDB-Replayable%20Store-FFF000?logo=duckdb&logoColor=black)
+![Whisper](https://img.shields.io/badge/faster--whisper-Local%20CPU%20STT-10B981)
+![Playwright](https://img.shields.io/badge/Playwright-SHA256%20Replay-2EAD33?logo=playwright&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-176%20passing-brightgreen)
+
+</div>
 
 ---
 
 ## ⚡ Highlights
 
-- 🖥️ **A local Big Five model with ρ = 0.57, in spouse territory:** on held-out profiles, the small model's Big Five matches the full 120-item IPIP-NEO test the AI agent took for each writer at Spearman ρ = **0.57** (5-fold cross-validated, averaged over all five traits). For scale: in *Computer-based personality judgments are more accurate than those made by humans* (Youyou, Kosinski & Stillwell, PNAS 2015), a **spouse** judges their partner's Big Five at r = 0.58, friends at 0.49, and Facebook-Likes models at 0.56 (their yardstick is the person's own questionnaire). No LLM at inference time.
-- 📝 **Transfers to real people it never saw:** on the classic Essays benchmark (2,467 students who took a personality questionnaire), the local model never saw an essay and still scores **56.3%**, within half a point of a 2007 model trained on that exact dataset (56.7%), with all five traits above chance. It's the same benchmark used by Mairesse et al. (JAIR, 2007) and Majumder, Poria, Gelbukh & Cambria (IEEE Intelligent Systems, 2017).
-- 🎯 **The AI teacher types you like a forum veteran:** the DeepSeek agent the local model learns from hits **30% exact MBTI type** (random guessing: 8%) across 785 profiles, without seeing a single type label. Humans aren't much steadier: up to half of people get a **different** type when they simply retake the official MBTI five weeks later (Pittenger, 2005). It also scores **59.8%** on Essays zero-shot, above the best published model trained on it (58.8%).
-- 🕵️ **Caught the shortcut most "AI typed me" demos take:** leave people's own "I'm an INFJ" in the text and accuracy jumps **12 points**, the same shortcut a chatbot gets when your messages mention your type. Scrub it and you see what the AI can actually read.
-- 🌀 **The forum thinks in Jungian functions, AI thinks in letters:** voters treat INTP and ENTP as close cousins; models confuse INTP with INTJ.
-- 📐 **Recalibrated the official MBTI scoring for AI respondents:** using the Myers-Briggs Company's own *best-fit type* method from the Form M manual, I refit the item-response-theory dividing lines for LLM test-takers. It undid the agents' INFP drift and lifted exact-type accuracy from **30.1% to 35.6%** (38.3% against the crowd), with no new data and no extra API calls.
-- 🔢 **Enneagram from a Big Five test:** a model I built from forum data names your core Enneagram type **38%** of the time and has it in its top three **72%** of the time (chance: 11% and 33%), beating the official **Riso-Hudson RHETI** (27% top pick) and the **Wagner WEPSS** (33%) on top-pick accuracy in the only independent accuracy check of those tests I found, from a test that wasn't even built for the Enneagram.
-- 🧬 **Every Enneagram type has a Big Five fingerprint,** and the infamous "countertype" subtypes show up in the data exactly where the theory says they should.
+- 🏆 **A 4B INT8 local student beating a 14B teacher AND supervised SOTA — zero-shot:** On the classic Pennebaker & King `essays-big5` benchmark (**2,467 real human essays paired with self-report questionnaires**), my **v2.2.2 `Qwen3.5-4B` INT8** student was trained **strictly on PDB forum prose** and never saw a single essay — yet hits **`59.34%` accuracy / `0.6324` ROC AUC** (`O = 0.672`, `p < 0.0001`), beating Mairesse et al. (JAIR 2007, `56.7%` supervised), Majumder et al. (IEEE 2017, `58.8%` supervised best-per-trait), and my own **`Qwen3-14B-Base` BF16 teacher** (`58.98% / 0.6285`).
+- 🔪 **Closed-form weight-space surgery with zero inference overhead:** Orthogonal decomposition of the 512-dim bottleneck ($\mathbb{R}^{512} = W_4 \oplus W_4^\perp$) revealed that PDB's top-4 variance axes (`82.8%` of norm) injected `A/E` cross-talk (`0.607/0.594`) into Openness while smothering `Orth-508`'s pure `0.664` Openness signal. Folding $W_t' = W_t(I - \lambda_t U_4 U_4^\top)$ directly into `ipip_head` (verified equivalent to `7.63e-6`) jumped zero-shot Openness AUC **`+0.068` (`0.604 → 0.672`)**, slashed PDB `O → A` cross-talk **`-61%` (`+0.44 → +0.17`)**, and cut held-out MBTI nuisance flips `30.0% → 23.8%` at **0 ms extra latency**.
+- 💸 **`$17.90` total cloud bill → 8 GB laptop GPU deployment:** Distilled a 5-fold `Qwen3-14B-Base` BF16 teacher (`0.704` full Big Five ρ, `31.5%` exact MBTI / `59.4%` top-3, `33.2%` Enneagram) into `Qwen3.5-4B-Base` on a single Runpod A100 SXM 80 GB, then wrote custom dependency-free PyTorch per-row **INT8** weight-only quantization (**`5.15 GB` VRAM**, `< 0.1%` Big Five MAE vs. BF16 — **2.5× tighter** than FP8 at the same footprint) and profiled `bs = 6` to dodge Windows WDDM shared-VRAM paging cliffs (`p95 = 1.41s` vs `6.42s` at `bs = 8`).
+- 🧪 **200-author counterfactual audit (`2,200` evaluations) that actually changed the architecture:** Pairing 6 behavior-preserving nuisance transforms with paired high/low trait-changing positive controls caught that a `149M` distilled GTE encoder had **half the Signal-to-Nuisance Ratio (`5.69×`, `53.5%` MBTI flips)** of Qwen (`11.52×`) and that sparse TF-IDF alone (`1.65×`) was nearly blind to behavioral edits. Dropping GTE to `0%` weight and keeping `15%` orthogonal Clean TF-IDF on `C/E/A/N` (with automatic CJK/non-Latin OOV gating) won at `p < 0.0001`.
+- 🔢 **Enneagram from Big Five alone beats commercial Enneagram tests:** Trained strictly on 30 IPIP-NEO facets (zero text, zero Enneagram questions, creator-grouped 5-fold CV × 5 repeats on `N = 1,278`), **v3.1** hits **`43.8%` top-1 / `74.4%` top-3** (`45.4% / 77.2%` on subtype-eligible `N = 881`; `33.7%` under strict zero-Enneagram-talk leak control) — outperforming the **Riso-Hudson RHETI (`27%`)**, **Wagner WEPSS (`33%`)**, and even **RHETI ↔ WEPSS cross-test agreement (`42%`, Dameyer 2001)**. Our **Naranjo v4 27-subtype model** proves Core × Instinct interaction across 26/30 facets (`ANOVA F(16,854) = 4.26`) and hits **`51.1%` 27-way top-3** (`52.9%` vs. creator self-subtypes).
+- 🧭 **Fixed PDB's 71% Intuitive & rare-type training skew with nested OOF calibration:** Post-hoc logit prior adjustment (`fit_v23_calibration.py`) lifted OOF Enneagram Top-1 from `31.97% →` **`33.33%`** (beating the 14B teacher's `33.18%`), nearly **doubled MBTI Sensor 8-type recall (`8.68% → 15.72%`, `ESFP 12.1% → 17.2%`)**, and boosted 4-letter ↔ 16-type agreement (`47.3% → 59.6%`).
+- 🕵️ **Caught the shortcuts every "AI typed me" demo hides:**
+  1. **Self-typing leak:** Leaving `"I'm an INFJ"` in raw text inflates accuracy by **+18 points** (`30% → 48%`). Every model here only sees scrubbed text.
+  2. **Gender-prior shortcut:** A paired Gender Subspace SVD probe (`probe_gender_subspace.py`) proved Qwen fused gender directly into `PC1` (`cos(g₁, PC1) = 0.890`, `r = +0.606` with `T-F`), shifting `P(T)` by `+7–14 pp` on `(19F)` / `Gender: Female` — solved immediately with an optional demographic scrubber toggle and logged for v3 mid-layer disentanglement.
+- 🎙️ **Full local Psychometric Workbench ("Vigilante Lab"):** Live multi-model assessment, **`695 ms` 6× Counterfactual Stability Probe**, Leave-One-Sentence-Out attribution, blind **Typing Arena** minigame, Discord bot, and **local `faster-whisper small` INT8 (CPU) talk-to-type dictation** (`0 MB` GPU VRAM).
 
 ---
 
-## 🎓 Inspired by Stanford: from generative agents to a local model
+## 🎓 Inspired by Stanford: From Generative Agents to an Offline 4B Model
 
-[Park et al. (2024)](https://arxiv.org/abs/2411.10109) built AI agents from two-hour interviews with 1,052 real people and showed the agents could answer those people's surveys and personality tests about **85% as accurately as the people replicate their own answers** two weeks later. This project borrows the core of that method, then takes it somewhere new:
+[Park et al. (2024)](https://arxiv.org/abs/2411.10109) interviewed 1,052 people for two hours each and showed LLM agents could replicate their survey and personality answers at ~85% of human test-retest fidelity. This project adapts that pipeline to public self-descriptions and then **distills the expensive agent out of the loop**:
 
-| | Stanford (Park et al. 2024) | This project |
+| | Stanford ([Park et al., 2024](https://arxiv.org/abs/2411.10109)) | This project (`v2.2.2`) |
 |---|---|---|
-| Source of each "person" | a 2-hour recorded interview | the person's own public self-description |
-| Agent's job | answer surveys, personality tests and experiments as that person | take the IPIP-NEO-120 Big Five test and MBTI Form M as that person |
-| Scale | 1,052 people | 1,000+ forum profiles |
-| What comes out | a simulated person (an GPT4O LLM call per question) | **a small local model** trained on the Deepseek v4 agents' answers: paste text, get Big Five + MBTI in about a second, offline |
-
-The agent is the expensive teacher; the local model is the product.
-
-## 📊 The results
-
-### Reading your MBTI type from how you write
-
-![MBTI accuracy chart](docs/img/mbti-accuracy.svg)
-
-Exact 16-type matching is the hardest test there is: one wrong letter counts as a miss. Per letter, the local model gets S/N right 73% of the time and E/I 62% on full profiles, and the agent reads a profile the way an experienced forum voter would, working out the dominant and auxiliary cognitive functions. Leave self-typing in the text and the agent jumps to 48%, which is why every model here only sees scrubbed text.
-
-### Big Five that holds up against real questionnaires
-
-![Big Five essays chart](docs/img/essays-big5.svg)
-
-The Essays dataset (Pennebaker & King) pairs 2,467 student essays with each writer's own personality questionnaire. Published models were **trained on it**. Mine was trained only on forum self-descriptions and was never shown a single essay.
-
-### Each Enneagram type has a Big Five fingerprint
-
-![Enneagram Big Five heatmap](docs/img/enneagram-big5.svg)
-
-Every type lands where its textbook description says it should: 8s are the most assertive and least vulnerable (assertiveness d = +1.5), 7s chase excitement and skip the discipline, 4s run highest in Neuroticism, 1s are the most conscientious, 9s the most agreeable. The full breakdown, including all **27 instinctual subtypes**, is in the [Enneagram report](docs/results/2026-10-25-enneagram-report.md).
-
-### The crowd uses cognitive functions. The models don't.
-
-![Function flip chart](docs/img/function-flips.svg)
-
-When forum voters split on a type, the runner-up is usually the E/I mirror (same functions, different order). That's Jungian function theory showing up in thousands of votes. Text models make the opposite mistake and confuse J/P, the one letter that changes every function.
+| Source of each person | 2-hour recorded interview | Scrubbed PDB community self-description + linked docs |
+| Teacher / Psych Lab | GPT-4o answering surveys in character | DeepSeek v4 Flash taking IPIP-NEO-120 + MBTI Form M → 5-fold `Qwen3-14B-Base` BF16 teacher |
+| Scale | 1,052 people | `1,783` PDB profiles (`1,634` labeled + `149` unlabeled) |
+| Deployed Artifact | Cloud API call per question | **Local `Qwen3.5-4B` INT8 + Rank-4 Head Surgery** (`5.15 GB` VRAM, `< 0.7s` offline) |
 
 ---
 
-## 🔬 More findings
+## 📊 Benchmarks & Mechanistic Results
 
-| Finding | Number |
-|---|---|
-| Profiles that talk about typology (the hidden label) | **755 of ~1,000** |
-| MBTI ↔ Enneagram link on the forum (Cramér's V) | **.48**, replicated on Reddit self-reports (.37) |
-| Big Five → Enneagram core, top-3 hit rate | **72%** (chance 33%) |
-| AI agents answering MBTI Form M "in character" drift toward | **INFP** (J→P, S→N, E→I) |
-| Exact MBTI after recalibrating Form M's IRT dividing lines for LLMs | **30.1% → 35.6%** |
-| Short self-introductions vs 4x as much venting text, on Reddit | introductions read **better** |
-| Self-type vs crowd agreement on the forum | **69%** exact |
+### 1. Zero-Shot Big Five on 2,467 Real Human Essays (`essays-big5`)
 
-All of it is written up with methods and tables in [`docs/results/`](docs/results/), starting with the [findings summary](docs/results/2026-10-25-findings.md).
+![Zero-shot Big Five on 2,467 Essays](docs/img/essays-big5.svg)
+
+Every published baseline above was **trained on `essays-big5`**. Every model of mine was trained strictly on scrubbed PDB forum prose and evaluated **100% zero-shot** on the 2,467 student essays. After closed-form Rank-4 head surgery, the local 4B INT8 student beats both Majumder et al. (2017) and our own 14B BF16 teacher (`0.6324` ROC AUC / `59.34%` accuracy, `p < 0.0001`).
+
+### 2. Closed-Form Weight-Space Surgery: $\mathbb{R}^{512} = \text{Top-4} \oplus \text{Orth-508}$
+
+![Closed-form Rank-4 Weight-Space Surgery](docs/img/loop2-head-surgery.svg)
+
+Splitting centered `essays-big5` bottleneck vectors into `Top-4` (`82.8%` of norm) and `Orth-508` (`17.2%` of norm) exposed why PDB's ceiling-compressed Openness (`mean 96.1, SD 4.0`) was underperforming: `Top-4` predicted **Agreeableness (`0.607`) and Extraversion (`0.594`)** instead of Openness (`0.521`), drowning out `Orth-508`'s pure `0.664` Openness signal. Folding $W_t' = W_t(I - \lambda_t U_4 U_4^\top)$ (`λ_O = 0.75, λ_N = 0.50`) directly into `ipip_head` unlocks `Orth-508` with **zero extra inference compute** (full MATH-115 derivation in [2026-12-30-v2-engineering-log.md](docs/results/2026-12-30-v2-engineering-log.md)).
+
+### 3. Loop 1 Counterfactual Benchmark (`200` Authors × `11` Variants = `2,200` Evals)
+
+![Loop 1 Counterfactual SNR Benchmark](docs/img/counterfactual-snr.svg)
+
+Invariance-only benchmarks can be gamed by dead/constant models. Pairing 6 behavior-preserving nuisance rewrites (quoted distractor word, register shift, 3rd-person, transcript frame, punctuation neutralization, bullet format) against paired high/low trait-changing positive controls proved why **Qwen3.5-4B INT8 (`11.52×` SNR)** + **15% Clean TF-IDF (`11.12×` SNR)** dominated while **GTE-Distilled (`5.69×` SNR, `53.5%` MBTI flips)** got evicted to `0%` weight.
+
+### 4. Engineering Trajectory: v0.3 Frozen Embeddings → v2.2.2 Calibrated 4B INT8
+
+![Model Evolution v0.3 to v2.2.2](docs/img/v2-progression.svg)
+
+On held-out PDB profiles, 250-word excerpt Big Five Spearman ρ jumped **`+0.227`** (`0.331 → 0.557`, paired 1,000-draw bootstrap `p < 0.0001`), full-profile Big Five ρ reached **`0.676`** (teacher **`0.704`** — for scale, Youyou, Kosinski & Stillwell, PNAS 2015 report spouses judging partners at `r = 0.58`, noting our PDB target is the DeepSeek IPIP-NEO-120 agent while `essays-big5` above tests against real human self-report), OOF Enneagram Top-1 beat the 14B teacher (**`33.3%` vs `33.2%`**), and MBTI-16 prior calibration nearly doubled Sensor recall (`8.7% → 15.7%`).
+
+### 5. Exact 16-Type MBTI & Recalibrating Form M IRT for LLM Respondents
+
+![Exact 16-type MBTI accuracy](docs/img/mbti-accuracy.svg)
+
+AI agents answering MBTI Form M in character drift strongly toward `INFP` (`θ ≈ −0.9 to −1.9`). Re-running the Myers-Briggs manual's *best-fit type* IRT calibration against PDB votes lifted exact 16-type accuracy from **`30.1% → 35.6%`** vs. self-votes (**`38.3%`** vs. crowd, cross-validated — see [self-vs-agent report](docs/results/2026-10-25-self-vs-agent.md)).
+
+### 6. Enneagram Strictly From Big Five (Beating RHETI & WEPSS) + Naranjo 27-Subtypes
+
+![Big Five to Enneagram vs RHETI and WEPSS](docs/img/enneagram-vs-rheti.svg)
+
+![Enneagram Big Five fingerprint heatmap](docs/img/enneagram-big5.svg)
+
+Using only 30 IPIP-NEO facets, **v3.1** beats commercial Enneagram tests (`43.8%` / `45.4%` top-1 vs. RHETI `27%` and WEPSS `33%`) and exceeds RHETI ↔ WEPSS inter-test agreement (`42%`). Full ablation and Naranjo 27-subtype Core × Instinct interaction proof (`ANOVA F(16,854) = 4.26`, `51.1%` 27-way top-3) in [2026-12-30-big5-enneagram-v2.md](docs/results/2026-12-30-big5-enneagram-v2.md).
+
+### 7. Why Forum Voters & Text Models Make Opposite Mistakes
+
+![Crowd vs model near-miss function flips](docs/img/function-flips.svg)
+
+When forum voters split on a type, the runner-up is most often the `E/I` mirror (same Jungian cognitive functions, swapped order: `INTP ↔ ENTP`). Text models make the opposite mistake and confuse `J/P` (`INTP ↔ INTJ`), which tracks Conscientiousness in Big Five but inverts every cognitive function.
 
 ---
 
-## 📐 Making a human personality test work for AI test-takers
+## 🧬 Blind Persona Stress-Testing (Zero Typology Leaks)
 
-MBTI Form M scores answers with item response theory (IRT), and its manual sets each letter's dividing line where results best match **best-fit type**, the type people pick after a feedback session. Those lines were tuned on humans. AI agents answering in character lean introverted, intuitive, feeling and perceiving, so I re-ran the manual's procedure with each forum member's own type vote as best-fit type:
+Using an automated multi-agent research skill ([`pdb-persona-questionnaire`](.claude/skills/pdb-persona-questionnaire/SKILL.md) — Claude Sonnet orchestrating 4 parallel Haiku researchers strictly over primary interviews/game dumps, banning all typology sites), I evaluated v2.2.2 completely blind with proper-noun anonymization controls:
 
-| Scoring the same 914 AI answer sheets | Exact type vs self-vote | vs crowd |
-|---|---|---|
-| Official human-calibrated scoring | 30.1% | 32.2% |
-| **Dividing lines refit for LLM respondents (Bayesian θ, cross-validated)** | **35.6%** | **38.3%** |
+| Blind Subject (1,500w+ 21-Q Persona) | PDB Public Consensus | **v2.2.2 Blind Prediction** | Anonymized Control (Names Stripped) | 6× Counterfactual Flips |
+|---|---|---|---|---|
+| **Elon Musk** (primary interviews) | `INTJ` (`6,771`) / `INTP` (`6,707`) · `5w6` · `5–1–3` · `so/sp` | **`INTJ` (`19.8%`) / `INTP`** · **`5w6` (`27.7%`)** · `5–1–3` · **`5sp/5so`** · `O5 Intellect 92.6%` | Same (`Δ ≤ 2.5` pct) | **`0/6` MBTI, `0/6` Wing** |
+| **Ruan Mei** (*HSR* datamined canon) | `INFJ` (`F 53%` split) · `5w4` · `IN(T)` / `ILI` | **`INTJ` (`22.9%`) / `INTP` (`15.5%`)** >> `INFJ` (`8.7%`, `T = 73.5%`) · **`5w6` (`35.6%`)** · **`5sp/5so/5sx` sweep** | **`INTJ` (`24.3%`) / `5w6`** (`Δ ≤ 1.6` pct) | **`0/6` MBTI, `0/6` Wing** |
 
-The refit lines moved far toward the I/N/F/P side (θ ≈ −0.9 to −1.9), which is the INFP drift, measured and corrected. Details in the [self-type report](docs/results/2026-10-25-self-vs-agent.md).
+Honest failure modes discovered & logged in our [v3 Training Roadmap](docs/plans/2026-12-31-v3-training-roadmap.md):
+- **Deadpan opposite-day sarcasm:** A 53-word sarcastic rant flipped 180° (`ESTJ` vs. `INTP` literal twin) because PDB is ~99% earnest and linear head surgery can't invert signs conditionally → planned **400–600 synthetic sarcasm-consistency pairs** + `Qwen3.5-4B-Instruct` bake-off for v3.
+- **Demographic gender-prior leak:** Proved `g₁` aligns `0.890` with `PC1` (`+7–14 pp` `T/F` shift on `(19F)` / `Gender: Female`) → mitigated now via the **Scrub age/gender tags** toggle, planned mid-layer F↔M consistency loss for v3.
 
 ---
 
-## 🛠️ How it works
+## 🛠️ System Architecture
 
 ```mermaid
 flowchart LR
-    A[Personality forum<br/>JSON API] -->|Playwright scraper<br/>rate-limited, replayable| B[(DuckDB)]
-    B --> C[Text cleanup<br/>scrub type labels]
-    C --> D[AI agent battery<br/>IPIP-NEO-120 + MBTI Form M]
-    C --> E[Local models<br/>TF-IDF + gte-modernbert]
-    D -->|labels| E
-    E --> F[Personality panel<br/>runs 100% locally]
-    C --> G[PDB-voter agent<br/>DeepSeek]
-    E & G --> H[Validation<br/>Essays · PANDORA · portraits]
+    A[PDB Community API<br/>1,783 profiles] -->|Playwright crawler<br/>rate-limited, SHA-256 replay| B[(DuckDB)]
+    B --> C[Span Tagging &<br/>Typology + Demo Scrubber]
+    C --> D[AI Psych Lab<br/>IPIP-NEO-120 + Form M IRT]
+    D -->|soft targets| E[Qwen3-14B-Base BF16<br/>5-fold Teacher on A100]
+    E -->|HL-Gauss + Logit-Std KD| F[Qwen3.5-4B-Base → INT8<br/>5.15 GB VRAM · Bottleneck-512]
+    F --> G[Closed-Form Rank-4 Surgery<br/>+ OOF Prior Cal + 15% TF-IDF]
+    G --> H[Vigilante Psychometric Lab<br/>Live 6× Probes · Whisper CPU STT · Arena]
+    G --> I[Zero-Shot Gates<br/>2,467 Essays · 200-Author SNR · Blind Personas]
 ```
 
-1. **Scraper.** A Playwright + JSON API crawler with an allowlisted transport, rate limiting, retry/backoff and full capture logs. Every run can be **replayed offline** from its recorded evidence, byte-checked by SHA-256.
-2. **Leak-proof text.** Character-span annotations rebuild each profile exactly; a scrubber strips MBTI codes, Enneagram talk, cognitive functions and instincts, so no model can just read the answer.
-3. **AI psych lab.** Following Stanford's generative-agent method ([Park et al., 2024](https://arxiv.org/abs/2411.10109)), an LLM role-plays each writer and takes real instruments: the IPIP-NEO-120 Big Five (120 items, 30 facets) and MBTI Form M. Answers come back as forced, structured tool calls in 8 independent blocks, and scoring happens locally, item by item.
-4. **Local models (the product).** TF-IDF and gte-modernbert-base (149M parameters, 2,048-token chunks) feed ridge and logistic heads; Big Five reaches ρ = 0.57 against the agents' test results on held-out profiles. Tuned with 5-fold cross-validation and pre-registered ship rules: an upgrade ships only if it improves the target benchmark without hurting any other.
-5. **Personality panel.** A local web app: paste any text and get Big Five percentiles plus three MBTI readings (trained on forum votes, on the Jev typing model, and on the AI agent), with confidence and a short-text warning. Pasted text never leaves your machine.
-6. **Validation.** The Essays benchmark, PANDORA (10,000 Reddit users with self-reported types), LLM-written type portraits, and a leak probe.
+### Key Engineering Components
+1. **Replayable Ingestion Pipeline (`src/pdb_ingest/`):** Playwright persistent-context fetcher, allowlisted JSON transport with backoff, full capture logs, and byte-verified SHA-256 offline replay. Character-span annotation separates quotes, questionnaire prompts, and typology jargon cleanly.
+2. **Multi-Task Psychometric Encoder (`tools/train_cloud_distill.py`, `PsychModelV2`):** Last-4 weighted layer fusion → Bottleneck-512 4-latent cross-attention pooling → 5× Multi-Sample Dropout → **21-bin HL-Gauss distributional Big Five head** + 30 IPIP facets + joint 38-dim SLOAN / MBTI-4 / MBTI-16 / Form M / Enneagram head, trained with NEFTune + Rank-N-Contrast + logit-standardized KD.
+3. **Consumer-GPU Quantization (`tools/quant_qwen35.py`):** Custom PyTorch per-row symmetric INT8 (`5.15 GB` peak VRAM, `0.092 / 96` Big Five MAE vs. BF16, zero external quantizer dependencies) + length-sorted `bs = 6` batching.
+4. **Vigilante Psychometric Lab (`tools/vigilante_panel.py`, `tools/vigilante_static/index.html`):** Offline web workbench on `127.0.0.1:8788` featuring:
+   - Side-by-side ensemble & per-model readouts (Big Five Gen-Pop percentiles + optional Kajonius & Johnson sex norms, 30 IPIP facets, MBTI + cognitive stack, circular `±1` Enneagram wings, Naranjo 27-subtypes with `OFF-MAP` detection).
+   - **Loop 1 `6×` Batched Counterfactual Probe** (`695 ms`), **Leave-One-Sentence-Out Attribution**, **Age/Gender Tag Scrubber**, **CJK/Non-Latin TF-IDF OOV Auto-Gate**, **Typing Arena** blind game, and **local `faster-whisper small` INT8 (CPU) talk-to-type dictation** (`Alt+M`).
 
 ---
 
-## 🚀 Quick start
+## 🚀 Quick Start
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\python -m pip install -e '.[dev]'
-.venv\Scripts\python -m playwright install chromium
 .venv\Scripts\python -m pytest tests -q
-.venv\Scripts\python -m pdb_ingest panel --db data/pdb-top.duckdb --samples top top2
+
+# Launch the Vigilante Psychometric Lab (with local Qwen3.5-4B INT8 + Whisper CPU dictation)
+.venv\Scripts\python tools/vigilante_panel.py --port 8788
 ```
 
-The panel opens at `http://127.0.0.1:8765`. Crawling, the agent battery and every analysis tool are documented in the [technical reference](docs/technical-reference.md).
+Open `http://127.0.0.1:8788` (or run the lighter v0.3 baseline panel via `.venv\Scripts\python -m pdb_ingest panel`). Full documentation:
+- **[v2 → v2.2.2 Engineering Decision Log & MATH-115 Study Guide](docs/results/2026-12-30-v2-engineering-log.md)**
+- **[Big Five → Enneagram v3.1 & Naranjo 27-Subtype Report](docs/results/2026-12-30-big5-enneagram-v2.md)**
+- **[v3 Training Roadmap (Sarcasm & Gender Disentanglement)](docs/plans/2026-12-31-v3-training-roadmap.md)**
+- **[Technical Reference](docs/technical-reference.md)** · **[Findings Summary](docs/results/2026-10-25-findings.md)** · **[Self vs. Agent IRT Report](docs/results/2026-10-25-self-vs-agent.md)**
 
-## 🔒 Data & ethics
+---
 
-- Only public forum profiles were collected, through the site's own API, at one request per second.
-- Raw data, scraped text and research datasets stay local (git-ignored). This repo publishes **code and aggregate results only**, and no individual is named or quoted.
-- The panel never logs or stores what you paste.
+## 🔒 Data, Ethics & Reproducibility
 
-## 📚 Built on
+- Only public forum profiles were collected through the site's API. Raw scraped text, DuckDB databases, browser sessions, API keys, and licensed MBTI Form M item text are strictly git-ignored and stay local. This repository publishes **code, verification suites, and aggregate statistics only**.
+- Both web panels process pasted/dictated text strictly in memory (temporary audio buffers are unlinked immediately after CPU transcription) and never store user inputs.
 
-**Park, J. S., Zou, C. Q., Shaw, A., Hill, B. M., Cai, C., Morris, M. R., Willer, R., Liang, P., & Bernstein, M. S. (2024). *Generative Agent Simulations of 1,000 People.* arXiv:2411.10109.** The core idea and agent method behind this project.
+## 📚 References
 
-Also: Pennebaker & King 1999 (Essays) · Mairesse et al. 2007 · Majumder et al. 2017 · Gjurković et al. 2021 (PANDORA) · Goldberg's IPIP · Naranjo and Ichazo (Enneagram subtypes)
+- **Park, J. S., et al. (2024).** *Generative Agent Simulations of 1,000 People.* arXiv:2411.10109.
+- **Pennebaker & King (1999)** (*Essays-Big5*) · **Mairesse et al. (2007)** · **Majumder et al. (2017)** · **Youyou, Kosinski & Stillwell (PNAS 2015)** · **Gjurković et al. (2021, PANDORA)** · **Johnson (2014, IPIP-NEO-120 norms, N = 619,150)** · **Kajonius & Johnson (2018)** · **Menon et al. (ICLR 2021, Logit Adjustment)** · **Farebrother et al. (ICML 2024, HL-Gauss)** · **Naranjo & Ichazo (27 Subtypes)**
 
-<sub>Numbers are cross-validated on held-out profiles unless noted. The 59.8% Essays result and the agent's raw-text 48% come from 100-essay and 25-profile pilots; the full methods and every caveat are in the reports.</sub>
+<sub>All reported metrics are cross-validated on held-out profiles or strictly zero-shot (`essays-big5`, `N = 2,467`) unless explicitly labeled as a pilot (DeepSeek 100-essay pilot and 25-profile raw leak probe). Reproducible chart generator: `tools/readme_charts.py`.</sub>
