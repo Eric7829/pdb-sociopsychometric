@@ -89,7 +89,7 @@ def replace_linears_empty(encoder: nn.Module, mode: str = 'fp8') -> int:
     return n
 
 
-def load_quantized_psych_model(model_dir: Path, quant_file: Path, mode: str = 'fp8', device: str = 'cuda'):
+def load_quantized_psych_model(model_dir: Path, quant_file: Path, mode: str = 'fp8', device: str = 'cuda', heads_file: Path | None = None):
     """Fast direct load of quantized Qwen3.5-4B (~4.8 GB VRAM, zero BF16 GPU spike!)."""
     from transformers import AutoConfig, AutoModel, AutoTokenizer
     backbone_dir = model_dir / 'backbone'
@@ -117,7 +117,8 @@ def load_quantized_psych_model(model_dir: Path, quant_file: Path, mode: str = 'f
     encoder.to(device)
     encoder.eval()
 
-    ckpt = torch.load(model_dir / 'psych_heads.pt', map_location='cpu', weights_only=False)
+    hpath = heads_file if heads_file is not None else (model_dir / 'psych_heads.pt')
+    ckpt = torch.load(hpath, map_location='cpu', weights_only=False)
     meta = ckpt['meta']
     model = PsychModelV2(encoder, int(meta['hidden_size']), is_causal=bool(meta['is_causal']), neftune_alpha=0.0)
     # Load head weights only (strict=False because encoder is already loaded)

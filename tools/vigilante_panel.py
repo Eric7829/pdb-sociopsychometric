@@ -46,7 +46,8 @@ EXP_DIR = ROOT / 'data/stage2/finetune_exp'
 CLEAN_PKL = ROOT / 'data/stage2/clean_pdb_v1.pkl'
 CLEAN_V2_PKL = ROOT / 'data/stage2/clean_pdb_v2.pkl'
 DB_PATH = ROOT / 'data/pdb-top.duckdb'
-CAL_JSON = V2_DIR / 'genpop_calibration.json'
+CAL_V22_JSON = V2_DIR / 'genpop_calibration_v22.json'
+CAL_JSON = CAL_V22_JSON if CAL_V22_JSON.exists() else (V2_DIR / 'genpop_calibration.json')
 NARANJO_PKL = ROOT / 'data/stage2/big5_ennea_v4_naranjo_model.pkl'
 
 FACET_NAMES = {
@@ -245,11 +246,12 @@ class LiveEngine:
                     except Exception as e:
                         print(f'[panel] Deferring gte_distilled ({e})', flush=True)
 
-            # 2) Prefer v2 Distilled Qwen3.5-4B INT8 (5.15 GB VRAM, <0.1% MAE vs BF16!)
+            # 2) Prefer v2 Distilled Qwen3.5-4B INT8 + reversible v2.2 head surgery (5.15 GB VRAM)
             q_dir = V2_DIR / 'qwen35_4b_distilled'
             q_int8 = q_dir / 'backbone_int8.safetensors'
-            if q_int8.exists() and (q_dir / 'psych_heads.pt').exists():
-                mtime = q_int8.stat().st_mtime
+            q_heads = (q_dir / 'psych_heads_v22.pt') if (q_dir / 'psych_heads_v22.pt').exists() else (q_dir / 'psych_heads.pt')
+            if q_int8.exists() and q_heads.exists():
+                mtime = (q_int8.stat().st_mtime, q_heads.name, q_heads.stat().st_mtime)
                 if 'qwen35_4b_int8' not in self.neural or self.neural['qwen35_4b_int8']['mtime'] != mtime:
                     can_load = True
                     if self.dev.type == 'cuda':
@@ -259,10 +261,10 @@ class LiveEngine:
                             can_load = False
                     if can_load:
                         try:
-                            print('[panel] Loading v2 distilled Qwen3.5-4B INT8 onto', self.dev, flush=True)
-                            model, tok, meta = load_quantized_psych_model(q_dir, q_int8, mode='int8', device=str(self.dev))
-                            self.neural['qwen35_4b_int8'] = {'model': model, 'tok': tok, 'mtime': mtime, 'meta': meta, 'is_v2': True, 'is_causal': True}
-                            print('[panel] Ready: qwen35_4b_int8', flush=True)
+                            print(f'[panel] Loading Qwen3.5-4B INT8 ({q_heads.name}) onto', self.dev, flush=True)
+                            model, tok, meta = load_quantized_psych_model(q_dir, q_int8, mode='int8', device=str(self.dev), heads_file=q_heads)
+                            self.neural['qwen35_4b_int8'] = {'model': model, 'tok': tok, 'mtime': mtime, 'meta': meta, 'is_v2': True, 'is_causal': True, 'heads_name': q_heads.name}
+                            print(f'[panel] Ready: qwen35_4b_int8 ({q_heads.name})', flush=True)
                         except Exception as e:
                             print(f'[panel] Deferring qwen35_4b_int8 ({e})', flush=True)
 
@@ -289,9 +291,13 @@ class LiveEngine:
                     }
 
     def status(self):
+        q_ent = self.neural.get('qwen35_4b_int8')
+        v22_active = bool(q_ent and q_ent.get('heads_name') == 'psych_heads_v22.pt')
         return {
             'device': str(self.dev),
-            'version': 'v2-distilled',
+            'version': 'v2.2-head-surgery' if v22_active else 'v2.1-distilled',
+            'heads_file': q_ent.get('heads_name') if q_ent else None,
+            'calibration_file': CAL_JSON.name if CAL_JSON.exists() else None,
             'loaded': {
                 'qwen35_4b_int8': 'qwen35_4b_int8' in self.neural,
                 'gte_distilled': 'gte_distilled' in self.neural,
@@ -457,7 +463,12 @@ class LiveEngine:
                 'ennea': {'qwen35_4b_int8': 1.0},
             }
             neural_w = {'qwen35_4b_int8': 1.0}
-            ens_label = 'v2.1 Per-Task Ensemble (Qwen3.5-4B INT8 + TF-IDF · B5 85/15 · MBTI4 90/10 · Types/Ennea 100% Qwen)'
+            v22 = bool(self.neural.get('qwen35_4b_int8', {}).get('heads_name') == 'psych_heads_v22.pt')
+            ens_label = (
+                'v2.2 Per-Task Ensemble (Qwen3.5-4B INT8 + Rank-4 Head Surgery O=0.75/N=0.5 & Cons-Head · B5 85/15 · MBTI4 90/10)'
+                if v22 else
+                'v2.1 Per-Task Ensemble (Qwen3.5-4B INT8 + TF-IDF · B5 85/15 · MBTI4 90/10 · Types/Ennea 100% Qwen)'
+            )
             weights = {**task_w, 'gte_distilled': 0.0}
         elif 'qwen35_4b_int8' in per_model_raw:
             task_w = {k: {'qwen35_4b_int8': 1.0} for k in ('big5', 'mbti_letters', 'mbti_16', 'ennea')}
