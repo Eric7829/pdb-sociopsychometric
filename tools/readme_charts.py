@@ -69,7 +69,7 @@ def rbar(x, y, w, h, r=6):
 
 def chart_essays_big5():
     """Clean 4-bar production chart: Zero-shot Essays-Big5 (N=2,467)."""
-    w, h = 800, 290
+    w, h = 800, 312
     left, right = 235, 700
     top, bh, gap = 82, 34, 16
     vmin, vmax = 45.0, 61.5
@@ -201,9 +201,9 @@ def chart_counterfactual_snr():
 
 def chart_enneagram_comparison():
     """Clean 4-bar chart: Big Five -> Enneagram vs Paid Tests."""
-    w, h = 800, 285
+    w, h = 800, 312
     left, right = 235, 700
-    top, bh, gap = 78, 34, 16
+    top, bh, gap = 84, 34, 16
     vmax = 50.0
 
     def sx(v): return left + (right - left) * v / vmax
@@ -243,9 +243,9 @@ def chart_enneagram_comparison():
 
 def chart_mbti_accuracy():
     """Clean 4-bar chart: Exact 16-Type MBTI & Self-Label Leak Warning."""
-    w, h = 800, 285
+    w, h = 800, 312
     left, right = 235, 700
-    top, bh, gap = 78, 34, 16
+    top, bh, gap = 84, 34, 16
     vmax = 55.0
 
     def sx(v): return left + (right - left) * v / vmax
