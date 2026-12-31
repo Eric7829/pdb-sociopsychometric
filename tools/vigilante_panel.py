@@ -326,7 +326,7 @@ class LiveEngine:
         m16 = (m16 + 1e-4) / (m16 + 1e-4).sum()
         en = np.zeros(9)
         en[tf['m_en'].classes_] = tf['m_en'].predict_proba(ze)[0]
-        return {'big5': b5, 'mbti_letters': m4, 'mbti_16': m16, 'ennea': en}
+        return {'big5': b5, 'mbti_letters': m4, 'mbti_16': m16, 'ennea': en, 'nnz': int(min(zb.nnz, zm.nnz))}
 
     @torch.no_grad()
     def _predict_neural_batch(self, name: str, texts: list[str]):
@@ -454,8 +454,13 @@ class LiveEngine:
         return res
 
     def _assemble_ensemble(self, per_model_raw: dict):
-        """Data-validated v2.1 per-task blend (shared by /api/assess and /api/assess_batch)."""
-        if 'qwen35_4b_int8' in per_model_raw and 'clean_tfidf' in per_model_raw:
+        """Data-validated v2.2 per-task blend (shared by /api/assess and /api/assess_batch).
+        Auto-gates Clean TF-IDF to 0% when <5 vocabulary terms match (e.g. CJK / non-Latin scripts).
+        """
+        tf_nnz = per_model_raw['clean_tfidf'].get('nnz', 999) if 'clean_tfidf' in per_model_raw else 0
+        tf_ok = ('clean_tfidf' in per_model_raw) and (tf_nnz >= 5)
+        v22 = bool(self.neural.get('qwen35_4b_int8', {}).get('heads_name') == 'psych_heads_v22.pt')
+        if 'qwen35_4b_int8' in per_model_raw and tf_ok:
             task_w = {
                 'big5': {'qwen35_4b_int8': 0.85, 'clean_tfidf': 0.15},
                 'mbti_letters': {'qwen35_4b_int8': 0.90, 'clean_tfidf': 0.10},
@@ -463,18 +468,18 @@ class LiveEngine:
                 'ennea': {'qwen35_4b_int8': 1.0},
             }
             neural_w = {'qwen35_4b_int8': 1.0}
-            v22 = bool(self.neural.get('qwen35_4b_int8', {}).get('heads_name') == 'psych_heads_v22.pt')
             ens_label = (
                 'v2.2 Per-Task Ensemble (Qwen3.5-4B INT8 + Rank-4 Head Surgery O=0.75/N=0.5 & Cons-Head · B5 85/15 · MBTI4 90/10)'
                 if v22 else
                 'v2.1 Per-Task Ensemble (Qwen3.5-4B INT8 + TF-IDF · B5 85/15 · MBTI4 90/10 · Types/Ennea 100% Qwen)'
             )
-            weights = {**task_w, 'gte_distilled': 0.0}
+            weights = {**task_w, 'gte_distilled': 0.0, 'tfidf_nnz': int(tf_nnz)}
         elif 'qwen35_4b_int8' in per_model_raw:
             task_w = {k: {'qwen35_4b_int8': 1.0} for k in ('big5', 'mbti_letters', 'mbti_16', 'ennea')}
             neural_w = {'qwen35_4b_int8': 1.0}
-            ens_label = 'v2.1 Qwen3.5-4B INT8 (100% · GTE diagnostic-only)'
-            weights = {'qwen35_4b_int8': 1.0, 'gte_distilled': 0.0}
+            oov_note = f'TF-IDF auto-gated ({tf_nnz} vocab hits)' if 'clean_tfidf' in per_model_raw else 'GTE diagnostic-only'
+            ens_label = f"{'v2.2' if v22 else 'v2.1'} Qwen3.5-4B INT8 (100% · {oov_note})"
+            weights = {'qwen35_4b_int8': 1.0, 'clean_tfidf': 0.0, 'gte_distilled': 0.0, 'tfidf_oov_gated': ('clean_tfidf' in per_model_raw), 'tfidf_nnz': int(tf_nnz)}
         elif 'gte_distilled' in per_model_raw and 'clean_tfidf' in per_model_raw:
             w = {'gte_distilled': 0.80, 'clean_tfidf': 0.20}
             task_w = {k: w for k in ('big5', 'mbti_letters', 'mbti_16', 'ennea')}
@@ -730,13 +735,17 @@ class LiveEngine:
                 b5_all = np.stack([p['big5'] for p in preds], 0)
                 m4_all = np.stack([p['mbti_letters'] for p in preds], 0)
             elif pref in ('', 'ensemble') and 'qwen35_4b_int8' in self.neural and self.tfidf is not None:
-                target = 'ensemble (qwen35_4b_int8 + clean_tfidf)'
                 res_q = self._predict_neural_batch('qwen35_4b_int8', all_texts)
                 preds_t = [self._predict_tfidf(t) for t in all_texts]
-                tb5 = np.stack([p['big5'] for p in preds_t], 0)
-                tm4 = np.stack([p['mbti_letters'] for p in preds_t], 0)
-                b5_all = 0.85 * res_q['big5'] + 0.15 * tb5
-                m4_all = 0.90 * res_q['mbti_letters'] + 0.10 * tm4
+                if preds_t[0].get('nnz', 0) >= 5:
+                    target = 'ensemble (qwen35_4b_int8 + clean_tfidf)'
+                    tb5 = np.stack([p['big5'] for p in preds_t], 0)
+                    tm4 = np.stack([p['mbti_letters'] for p in preds_t], 0)
+                    b5_all = 0.85 * res_q['big5'] + 0.15 * tb5
+                    m4_all = 0.90 * res_q['mbti_letters'] + 0.10 * tm4
+                else:
+                    target = 'qwen35_4b_int8 (TF-IDF OOV-gated)'
+                    b5_all, m4_all = res_q['big5'], res_q['mbti_letters']
             else:
                 target = next((k for k in ('qwen35_4b_int8', 'qwen3_1.7b_lora', 'gte_distilled', 'gte_ft') if k in self.neural), None)
                 if target:
