@@ -77,21 +77,36 @@ def ennea_wing_for_core(probs_9: np.ndarray, core_1based: int) -> dict:
     return {'wing': wing, 'code': f'{core_1based}w{wing}', 'alt_code': f'{core_1based}w{alt}', 'wing_share': round(share, 3)}
 URL_RE = re.compile(r'https?://\S+', re.I)
 EXTRA_LEAK_RE = re.compile(r'(?<!\w)(?:[1-8][FTNS][ie]|(?i:core\s*[1-9]|e[1-9](?:w[1-9])?|type\s*[1-9]w[1-9]))(?!\w)')
+DEMOGRAPHIC_RES = (
+    (re.compile(r'(?im)^\s*(?:gender|sex|pronouns|age(?:\s*/\s*(?:gender|sex))?)\s*[:=-]\s*[^\n]+$'), ' ', 0),
+    (re.compile(r'[\(\[]\s*(?:(?:1[2-9]|[2-7]\d)\s*(?:[fFmM]|nb|NB)|[fFmM]\s*(?:1[2-9]|[2-7]\d))\s*[\)\]]'), ' ', 0),
+    (re.compile(r'(?i)(\b(?:i\'m|im|am|i)\s*,?\s*)((?:1[2-9]|[2-7]\d)\s*[fFmM])\b,?'), r'\1', 2),
+    (re.compile(r'(?i)\b(?:she/her(?:/hers)?|he/him(?:/his)?|they/them(?:/theirs)?|she/they|he/they)\b'), ' ', 0),
+)
 SENT_SPLIT_RE = re.compile(r'(?<=[.!?])\s+|\n+')
 
 
-def scrub_with_diff(raw_text: str):
+def scrub_with_diff(raw_text: str, scrub_demographics: bool = True):
     """Return cleaned text plus exact removed tokens and diagnostic flags."""
     nfkc = unicodedata.normalize('NFKC', raw_text or '')
     urls = URL_RE.findall(nfkc)
     no_url = URL_RE.sub(' ', nfkc)
+    removed_demo = []
+    work = no_url
+    if scrub_demographics:
+        for rx, repl, grp in DEMOGRAPHIC_RES:
+            for m in rx.finditer(work):
+                tok = m.group(grp).strip()
+                if tok and tok not in removed_demo:
+                    removed_demo.append(tok)
+            work = rx.sub(repl, work)
     removed = []
     for rx in (JARGON, EXTRA_JARGON, EXTRA_LEAK_RE):
-        for m in rx.finditer(no_url):
+        for m in rx.finditer(work):
             tok = m.group(0).strip()
             if tok and tok not in removed:
                 removed.append(tok)
-    cleaned = clean(no_url, True)
+    cleaned = clean(work, True)
     cleaned = EXTRA_LEAK_RE.sub('', cleaned)
     cleaned = re.sub(r'\s+', ' ', cleaned).strip()
     fp, rep = panel.style_stats(nfkc)
@@ -100,6 +115,8 @@ def scrub_with_diff(raw_text: str):
         'word_count': words(cleaned),
         'raw_word_count': words(nfkc),
         'removed_tokens': removed[:40],
+        'removed_demographics': removed_demo[:20],
+        'scrub_demographics': bool(scrub_demographics),
         'removed_urls': len(urls),
         'first_person_ratio': round(fp, 4),
         'repeat_ratio': round(rep, 4),
@@ -549,10 +566,10 @@ class LiveEngine:
             ens_raw['facet_keys'] = per_model_raw[next(iter(neural_w))]['facet_keys']
         return ens_raw, weights, ens_label
 
-    def assess(self, raw_text: str):
+    def assess(self, raw_text: str, scrub_demographics: bool = True):
         self.refresh_models()
         t0 = time.time()
-        diag = scrub_with_diff(raw_text)
+        diag = scrub_with_diff(raw_text, scrub_demographics=scrub_demographics)
         cleaned = diag['cleaned']
         if not cleaned:
             return {'error': 'Please enter at least a few words of text.'}
@@ -599,7 +616,7 @@ class LiveEngine:
             'status': self.status(),
         }
 
-    def assess_batch(self, items: list[dict], baseline_id: str | None = None, model_filter: list[str] | None = None):
+    def assess_batch(self, items: list[dict], baseline_id: str | None = None, model_filter: list[str] | None = None, scrub_demographics: bool = True):
         """Loop 1 fast batched counterfactual scoring on shared clean/chunk/aggregate path.
 
         Scores all items' chunks in a single batched pass per model, returning raw_pdb,
@@ -615,7 +632,7 @@ class LiveEngine:
 
         diags, flat_chunks, spans = [], [], []
         for idx, it in enumerate(items):
-            d = scrub_with_diff(it.get('text', ''))
+            d = scrub_with_diff(it.get('text', ''), scrub_demographics=scrub_demographics)
             if not d['cleaned']:
                 return {'error': f"Item '{it.get('id', idx)}' has no scorable text after cleaning."}
             cs = split_chunks(d['cleaned'], 300, 8)
@@ -749,10 +766,10 @@ class LiveEngine:
             'summary': summary,
         }
 
-    def stress_test_sentences(self, raw_text: str, model_pref: str | None = None):
+    def stress_test_sentences(self, raw_text: str, model_pref: str | None = None, scrub_demographics: bool = True):
         """Leave-one-sentence-out attribution using deployed v2.1 ensemble (Qwen3.5-4B INT8 + TF-IDF) or requested model."""
         self.refresh_models()
-        diag = scrub_with_diff(raw_text)
+        diag = scrub_with_diff(raw_text, scrub_demographics=scrub_demographics)
         cleaned = diag['cleaned']
         sents = [s.strip() for s in SENT_SPLIT_RE.split(cleaned) if len(s.strip().split()) >= 3]
         if len(sents) < 2:
@@ -1099,7 +1116,7 @@ def make_handler(engine: LiveEngine):
             n = int(self.headers.get('Content-Length', '0'))
             body = json.loads(self.rfile.read(n).decode('utf-8')) if n else {}
             if path == '/api/assess':
-                self.send_json(engine.assess(body.get('text', '')))
+                self.send_json(engine.assess(body.get('text', ''), scrub_demographics=bool(body.get('scrub_demographics', True))))
             elif path == '/api/assess_batch':
                 if body.get('auto_probes') and body.get('text'):
                     items = generate_live_probes(body['text'], include_positive_controls=bool(body.get('include_positive_controls')))
@@ -1109,9 +1126,9 @@ def make_handler(engine: LiveEngine):
                     items = [{'id': f'item_{i}', 'kind': 'baseline' if i == 0 else 'nuisance', 'text': t} for i, t in enumerate(body['texts'])]
                 else:
                     items = []
-                self.send_json(engine.assess_batch(items, body.get('baseline_id'), body.get('models')))
+                self.send_json(engine.assess_batch(items, body.get('baseline_id'), body.get('models'), scrub_demographics=bool(body.get('scrub_demographics', True))))
             elif path == '/api/stress':
-                self.send_json(engine.stress_test_sentences(body.get('text', ''), body.get('model')))
+                self.send_json(engine.stress_test_sentences(body.get('text', ''), body.get('model'), scrub_demographics=bool(body.get('scrub_demographics', True))))
             elif path == '/api/game/reveal':
                 self.send_json(engine.reveal_game(body.get('id'), body.get('guess', ''), body.get('mode', 'full')))
             else:

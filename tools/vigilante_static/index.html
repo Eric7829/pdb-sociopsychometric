@@ -318,6 +318,10 @@
               <button class="btn-black" id="assessBtn" onclick="runAssess()">Assess Specimen →</button>
               <button class="btn-outline" id="stressBtn" onclick="runStress()">Find Weak Sentences</button>
               <button class="btn-outline" id="cfBtn" onclick="runCounterfactuals()">Counterfactual Probe (6×)</button>
+              <label class="pill mono" style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; user-select:none;" title="Strips Reddit/PDB demographic shortcuts like (19F), Gender: Female, or she/her before scoring so they cannot bias T vs F.">
+                <input type="checkbox" id="scrubDemoToggle" checked style="accent-color:#000; margin:0;">
+                <span>Scrub age/gender tags</span>
+              </label>
               <span class="mono" id="latencyBadge" style="font-size:11px; color:var(--muted);"></span>
             </div>
             <div id="inputWarnings"></div>
@@ -617,7 +621,8 @@ async function runAssess() {
   const btn = document.getElementById('assessBtn');
   btn.disabled = true; btn.textContent = 'Running...';
   try {
-    const r = await fetch('/api/assess', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text}) });
+    const scrub_demographics = document.getElementById('scrubDemoToggle')?.checked ?? true;
+    const r = await fetch('/api/assess', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text, scrub_demographics}) });
     const data = await r.json();
     if (data.error) {
       document.getElementById('inputWarnings').innerHTML = `<div class="warn-box">${data.error}</div>`;
@@ -645,6 +650,7 @@ function renderAssess() {
   if (diag.first_person_ratio < 0.015 && diag.word_count >= 25) warns.push(`Low first-person ratio (${(diag.first_person_ratio*100).toFixed(1)}%) — looks third-person/impersonal, outside PDB self-description domain.`);
   if (diag.non_english) warns.push(`Non-English detected — Qwen3.5-4B INT8 handles multilingual text much better than GTE-Distilled or TF-IDF.`);
   if (diag.removed_tokens.length) warns.push(`Scrubbed ${diag.removed_tokens.length} typology/jargon token(s) before scoring so predictions rely on prose, not self-labels.`);
+  if ((diag.removed_demographics || []).length) warns.push(`Stripped ${diag.removed_demographics.length} demographic tag(s) (${diag.removed_demographics.join(', ')}) to prevent PDB gender-prior shortcutting on T/F.`);
   document.getElementById('inputWarnings').innerHTML = warns.length ? `<div class="warn-box">${warns.join('<br>')}</div>` : '';
 
   document.getElementById('scrubCard').style.display = 'block';
@@ -654,9 +660,16 @@ function renderAssess() {
     <span class="pill mono ${diag.non_english?'tag-lav':''}">Lang: ${diag.non_english?'Non-EN':'EN'}</span>
     <span class="pill mono">URLs stripped: ${diag.removed_urls}</span>
   `;
-  document.getElementById('scrubRemoved').innerHTML = diag.removed_tokens.length
-    ? `<strong>Removed typology leaks:</strong> ` + diag.removed_tokens.map(t => `<span class="pill tag-red mono" style="margin:2px;">${t}</span>`).join(' ')
-    : `<span style="color:var(--muted);">No typology jargon detected in input.</span>`;
+  const removedParts = [];
+  if (diag.removed_tokens.length) {
+    removedParts.push(`<strong>Removed typology leaks:</strong> ` + diag.removed_tokens.map(t => `<span class="pill tag-red mono" style="margin:2px;">${t}</span>`).join(' '));
+  }
+  if ((diag.removed_demographics || []).length) {
+    removedParts.push(`<strong>Removed demographic tags:</strong> ` + diag.removed_demographics.map(t => `<span class="pill tag-lav mono" style="margin:2px;">${t}</span>`).join(' '));
+  }
+  document.getElementById('scrubRemoved').innerHTML = removedParts.length
+    ? removedParts.join('<br>')
+    : `<span style="color:var(--muted);">No typology jargon or demographic tags detected in input.</span>`;
   document.getElementById('scrubPreview').textContent = diag.cleaned;
 
   // Model switch tabs
@@ -800,7 +813,8 @@ async function runStress() {
   const btn = document.getElementById('stressBtn');
   btn.disabled = true; btn.textContent = 'Probing...';
   try {
-    const r = await fetch('/api/stress', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text}) });
+    const scrub_demographics = document.getElementById('scrubDemoToggle')?.checked ?? true;
+    const r = await fetch('/api/stress', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text, scrub_demographics}) });
     const d = await r.json();
     const card = document.getElementById('stressCard');
     card.style.display = 'block';
@@ -834,10 +848,11 @@ async function runCounterfactuals() {
   const btn = document.getElementById('cfBtn');
   btn.disabled = true; btn.textContent = 'Probing 6×...';
   try {
+    const scrub_demographics = document.getElementById('scrubDemoToggle')?.checked ?? true;
     const r = await fetch('/api/assess_batch', {
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({text, auto_probes:true}),
+      body:JSON.stringify({text, auto_probes:true, scrub_demographics}),
     });
     const d = await r.json();
     const card = document.getElementById('cfCard');
