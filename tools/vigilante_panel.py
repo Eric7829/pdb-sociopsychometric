@@ -162,14 +162,21 @@ class LiveEngine:
         xs, ys = self.pct_curves[scale]
         return round(float(np.interp(float(raw_val), xs, ys)), 1)
 
-    def _calibrate_raw(self, key: str, raw_val: float, sex: str = 'combined') -> float:
+    def _calibrate_raw(self, key: str, raw_val: float, sex: str = 'combined', n_chunks: int = 1) -> float:
         if not self.genpop_cal:
             return raw_val
         tbl = self.genpop_cal['domains'] if key in 'OCEAN' else self.genpop_cal['facets']
         c = tbl.get(key)
         if not c:
             return raw_val
-        z = (float(raw_val) - c['pdb_pred_mu']) / max(c['pdb_pred_sd'], 1e-4)
+        sd = float(c['pdb_pred_sd'])
+        if key in 'OCEAN' and n_chunks > 1:
+            ratios = self.genpop_cal.get('multi_chunk_sd_ratio')
+            if ratios and key in ratios:
+                # Smoothly interpolate single-chunk SD -> empirical multi-chunk SD over 1..5 chunks
+                alpha = min(1.0, (n_chunks - 1) / 4.0)
+                sd = sd * (1.0 - (1.0 - float(ratios[key])) * alpha)
+        z = (float(raw_val) - c['pdb_pred_mu']) / max(sd, 1e-4)
         # Gentle 0.85x spread calibration prevents clipping tails while removing PDB mean skew
         val = c['genpop_mu'] + 0.85 * z * c['genpop_sd']
         if sex in ('male', 'female') and key in 'OCEAN':
@@ -178,6 +185,18 @@ class LiveEngine:
             shift = (+0.5 * d_fm if sex == 'male' else -0.5 * d_fm) * c['genpop_sd']
             val += shift
         return val
+
+    def _adjust_ennea_probs(self, ennea_probs: np.ndarray, ennea_logit: np.ndarray | None) -> np.ndarray:
+        """Apply OOF-verified Enneagram logit prior calibration (fixes 2.2x Type 1 / 2.0x Type 8 training skew)."""
+        if ennea_logit is None or not self.genpop_cal:
+            return ennea_probs
+        adj = self.genpop_cal.get('enneagram_logit_adj')
+        if not adj:
+            return ennea_probs
+        z = np.asarray(ennea_logit, dtype=np.float64) / float(adj.get('T', 1.0)) + np.asarray(adj['offset'], dtype=np.float64)
+        z = z - np.max(z)
+        e = np.exp(z)
+        return (e / np.clip(e.sum(), 1e-12, None)).astype(np.float64)
 
     def _predict_naranjo_27(self, facet_pct_map: dict, dom_pct_map: dict):
         if not self.naranjo_art:
@@ -369,11 +388,11 @@ class LiveEngine:
             'facet_keys': meta['facet_keys'],
         }
 
-    def _format_pred(self, pred: dict, n_words: int):
+    def _format_pred(self, pred: dict, n_words: int, n_chunks: int = 1):
         b5 = np.clip(pred['big5'], 24.0, 120.0)
         m4 = np.clip(pred['mbti_letters'], 1e-4, 1 - 1e-4)
         m16 = pred['mbti_16']
-        en = pred['ennea']
+        en = self._adjust_ennea_probs(pred['ennea'], pred.get('ennea_logit'))
         w = float(panel.letter_weight(np, n_words))
         lt = panel.letters_to_types(np, m4[None, :])[0]
         p16 = panel.pool(np, lt[None, :], np.clip(m16[None, :], 1e-6, 1.0), w)[0]
@@ -395,9 +414,9 @@ class LiveEngine:
             r_pdb = float(b5[k])
             p_pdb = self.to_pct(d, r_pdb)
             dom_pdb_pct[d] = p_pdb
-            r_gp = float(np.clip(self._calibrate_raw(d, r_pdb, 'combined'), 24.0, 120.0))
-            r_m = float(np.clip(self._calibrate_raw(d, r_pdb, 'male'), 24.0, 120.0))
-            r_f = float(np.clip(self._calibrate_raw(d, r_pdb, 'female'), 24.0, 120.0))
+            r_gp = float(np.clip(self._calibrate_raw(d, r_pdb, 'combined', n_chunks=n_chunks), 24.0, 120.0))
+            r_m = float(np.clip(self._calibrate_raw(d, r_pdb, 'male', n_chunks=n_chunks), 24.0, 120.0))
+            r_f = float(np.clip(self._calibrate_raw(d, r_pdb, 'female', n_chunks=n_chunks), 24.0, 120.0))
             big5_out[d] = {
                 'raw': round(r_gp, 1),
                 'raw_pdb': round(r_pdb, 2),           # Pre-calibration raw PDB score (24..120)
@@ -461,19 +480,24 @@ class LiveEngine:
         tf_ok = ('clean_tfidf' in per_model_raw) and (tf_nnz >= 5)
         v22 = bool(self.neural.get('qwen35_4b_int8', {}).get('heads_name') == 'psych_heads_v22.pt')
         if 'qwen35_4b_int8' in per_model_raw and tf_ok:
+            b5_q_vec = np.array([1.0, 0.85, 0.85, 0.85, 0.85]) if v22 else np.array([0.85, 0.85, 0.85, 0.85, 0.85])
             task_w = {
-                'big5': {'qwen35_4b_int8': 0.85, 'clean_tfidf': 0.15},
+                'big5': {'qwen35_4b_int8': b5_q_vec, 'clean_tfidf': 1.0 - b5_q_vec},
                 'mbti_letters': {'qwen35_4b_int8': 0.90, 'clean_tfidf': 0.10},
                 'mbti_16': {'qwen35_4b_int8': 1.0},
                 'ennea': {'qwen35_4b_int8': 1.0},
             }
             neural_w = {'qwen35_4b_int8': 1.0}
             ens_label = (
-                'v2.2 Per-Task Ensemble (Qwen3.5-4B INT8 + Rank-4 Head Surgery O=0.75/N=0.5 & Cons-Head · B5 85/15 · MBTI4 90/10)'
+                'v2.2.1 Per-Task Ensemble (Qwen3.5-4B INT8 + Rank-4 Head Surgery & Ennea Prior Cal · O 100%Q · CEAN 85/15 · MBTI4 90/10)'
                 if v22 else
                 'v2.1 Per-Task Ensemble (Qwen3.5-4B INT8 + TF-IDF · B5 85/15 · MBTI4 90/10 · Types/Ennea 100% Qwen)'
             )
-            weights = {**task_w, 'gte_distilled': 0.0, 'tfidf_nnz': int(tf_nnz)}
+            weights = {
+                'big5': {'qwen35_4b_int8': [round(float(x), 2) for x in b5_q_vec], 'clean_tfidf': [round(float(1.0 - x), 2) for x in b5_q_vec]},
+                'mbti_letters': task_w['mbti_letters'], 'mbti_16': task_w['mbti_16'], 'ennea': task_w['ennea'],
+                'gte_distilled': 0.0, 'tfidf_nnz': int(tf_nnz),
+            }
         elif 'qwen35_4b_int8' in per_model_raw:
             task_w = {k: {'qwen35_4b_int8': 1.0} for k in ('big5', 'mbti_letters', 'mbti_16', 'ennea')}
             neural_w = {'qwen35_4b_int8': 1.0}
@@ -538,9 +562,10 @@ class LiveEngine:
 
         ens_raw, weights, ens_label = self._assemble_ensemble(per_model_raw)
 
-        models_out = {'ensemble': self._format_pred(ens_raw, diag['word_count'])}
+        n_ch = len(chunks)
+        models_out = {'ensemble': self._format_pred(ens_raw, diag['word_count'], n_chunks=n_ch)}
         for m, raw in per_model_raw.items():
-            models_out[m] = self._format_pred(raw, diag['word_count'])
+            models_out[m] = self._format_pred(raw, diag['word_count'], n_chunks=(1 if m == 'clean_tfidf' else n_ch))
 
         # Disagreement telemetry across available models (great for spotting instability!)
         disagree = {}
@@ -614,9 +639,10 @@ class LiveEngine:
                         for k, v in data.items()
                     }
             ens_raw, weights, ens_label = self._assemble_ensemble(per_model_raw)
-            models_out = {'ensemble': self._format_pred(ens_raw, diags[i]['word_count'])}
+            n_ch = s1 - s0
+            models_out = {'ensemble': self._format_pred(ens_raw, diags[i]['word_count'], n_chunks=n_ch)}
             for m, raw in per_model_raw.items():
-                models_out[m] = self._format_pred(raw, diags[i]['word_count'])
+                models_out[m] = self._format_pred(raw, diags[i]['word_count'], n_chunks=(1 if m == 'clean_tfidf' else n_ch))
             scored_items.append({
                 'id': str(it.get('id', f'item_{i}')),
                 'kind': it.get('kind', 'baseline' if i == 0 else 'nuisance'),
@@ -741,7 +767,8 @@ class LiveEngine:
                     target = 'ensemble (qwen35_4b_int8 + clean_tfidf)'
                     tb5 = np.stack([p['big5'] for p in preds_t], 0)
                     tm4 = np.stack([p['mbti_letters'] for p in preds_t], 0)
-                    b5_all = 0.85 * res_q['big5'] + 0.15 * tb5
+                    b5_qw = np.array([1.0, 0.85, 0.85, 0.85, 0.85])
+                    b5_all = b5_qw * res_q['big5'] + (1.0 - b5_qw) * tb5
                     m4_all = 0.90 * res_q['mbti_letters'] + 0.10 * tm4
                 else:
                     target = 'qwen35_4b_int8 (TF-IDF OOV-gated)'
@@ -915,16 +942,20 @@ class LiveEngine:
         # Leak-free out-of-fold v2.1 Per-Task Ensemble (matching live engine: B5 85/15 Qwen+TF-IDF, M4 90/10, Types/Ennea/Facets 100% Qwen)
         q_b5 = zs[f'{view}_big5'][idx]
         q_m4 = _sig(zs[f'{view}_mbti_letters_logits'][idx])
+        b5_qw = np.array([1.0, 0.85, 0.85, 0.85, 0.85])
+        en_logit = zs[f'{view}_ennea_logits'][idx]
         ai_raw = {
-            'big5': (0.85 * q_b5 + 0.15 * ztf[f'{view}_big5'][idx]) if ztf is not None else q_b5,
+            'big5': (b5_qw * q_b5 + (1.0 - b5_qw) * ztf[f'{view}_big5'][idx]) if ztf is not None else q_b5,
             'facets': zs[f'{view}_facets'][idx],
             'facet_keys': gc['fkeys'],
             'mbti_letters': (0.90 * q_m4 + 0.10 * ztf[f'{view}_mbti_letters'][idx]) if ztf is not None else q_m4,
             'mbti_16': _sm(zs[f'{view}_mbti_16_logits'][idx]),
-            'ennea': _sm(zs[f'{view}_ennea_logits'][idx]),
+            'ennea': _sm(en_logit),
+            'ennea_logit': en_logit,
         }
         n_w = int(p.get('clean_crop_words') or 250) if view == 'crop' else int(p.get('clean_words') or 500)
-        ai_fmt = self._format_pred(ai_raw, n_w)
+        n_ch = 1 if view == 'crop' else min(8, max(1, len(p.get('clean_chunks') or [1])))
+        ai_fmt = self._format_pred(ai_raw, n_w, n_chunks=n_ch)
 
         teacher_mbti = None
         if zt is not None:

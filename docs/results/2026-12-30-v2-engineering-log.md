@@ -181,6 +181,11 @@ Decoupling the two heads avoids all cross-head tradeoffs:
 - **Naranjo v4 27-subtype model:** Fully documented in [`2026-12-30-big5-enneagram-v2.md`](2026-12-30-big5-enneagram-v2.md). Proved Core × Instinct interaction across 26/30 Big Five facets (`ANOVA F(16,854) = 4.26`), hitting `51.08%` 27-subtype top-3 (`52.90%` creator self-subtype top-3), with Mahalanobis `OFF-MAP` detection for profiles outside the PDB self-report manifold.
 - **Population & sex calibration (`genpop_calibration_v22.json`):** Maps PDB's skewed distribution (PDB averages `+15.2` pts higher Neuroticism and `+13.0` pts higher Openness than the general public) onto Johnson's `N = 619,150` IPIP-NEO-120 norms with a `0.85×` tail-preserving spread factor, plus optional Kajonius & Johnson (2018) male/female norm toggles (`d_N = 0.40`, `d_A = 0.48`).
 - **Enneagram wings:** Strictly constrained to circular `±1` adjacent wings (`1w9/1w2`, `4w3/4w5`, `9w8/9w1`) weighted by relative probability share.
+- **v2.2.1 Calibration & Bias Fixes (`tools/fit_v23_calibration.py`):** Triggered by auditing the clean blind Elon Musk 21-Question persona (`data/personas/elon_musk/elon_musk_clean.txt`):
+  1. **Enneagram Logit Prior Adjustment (`T = 1.0, τ = 0.25`):** Undoes inverse-frequency class-weighting inflation (`Type 1` 2.2×, `Type 8` 2.0×, `Type 2` 1.7× over-predicted) via nested 5-fold OOF tuning (`N = 1,317`). Lifts OOF Full Enneagram Top-1 **`31.97% → 33.33%`** (beating the 14B Teacher's `33.18%`), Crop Top-1 **`27.79% → 29.61%`**, and lowers NLL (`1.8939 → 1.8703`).
+  2. **Per-Domain Openness Weighting (`O = 100% Qwen v2.2`, `C/E/A/N = 85% Qwen + 15% Clean TF-IDF v2`):** Removes TF-IDF's bag-of-words artistic-word bias on technical/engineering prose while lifting zero-shot `essays-big5` AUC **`0.6315 → 0.6324`** (`59.34%` Acc, `O = 0.6723`).
+  3. **Multi-Chunk Spread Calibration (`multi_chunk_sd_ratio`):** Measured `sd(full)/sd(crop)` (`0.713–0.798`) across `1,284` long profiles (`≥ 700w`) and smoothly scaled `pdb_pred_sd` across `1 → 5+` chunks so multi-chunk averaging no longer compresses long personas toward the 50th percentile.
+  4. **TF-IDF OOV Auto-Gate (`nnz < 5`):** Automatically switches to `100%` Qwen on CJK / non-Latin text where English TF-IDF matches `< 5` features.
 
 ---
 
