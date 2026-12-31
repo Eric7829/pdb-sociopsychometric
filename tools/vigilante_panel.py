@@ -198,6 +198,18 @@ class LiveEngine:
         e = np.exp(z)
         return (e / np.clip(e.sum(), 1e-12, None)).astype(np.float64)
 
+    def _adjust_mbti16_probs(self, mbti_probs: np.ndarray, mbti_logit: np.ndarray | None) -> np.ndarray:
+        """Apply OOF-verified MBTI-16 prior adjustment (removes PDB 71% Intuitive skew so Sensors aren't crushed)."""
+        if mbti_logit is None or not self.genpop_cal:
+            return mbti_probs
+        adj = self.genpop_cal.get('mbti16_logit_adj')
+        if not adj:
+            return mbti_probs
+        z = np.asarray(mbti_logit, dtype=np.float64) / float(adj.get('T', 1.0)) + np.asarray(adj['offset'], dtype=np.float64)
+        z = z - np.max(z)
+        e = np.exp(z)
+        return (e / np.clip(e.sum(), 1e-12, None)).astype(np.float64)
+
     def _predict_naranjo_27(self, facet_pct_map: dict, dom_pct_map: dict):
         if not self.naranjo_art:
             return None
@@ -391,7 +403,7 @@ class LiveEngine:
     def _format_pred(self, pred: dict, n_words: int, n_chunks: int = 1):
         b5 = np.clip(pred['big5'], 24.0, 120.0)
         m4 = np.clip(pred['mbti_letters'], 1e-4, 1 - 1e-4)
-        m16 = pred['mbti_16']
+        m16 = self._adjust_mbti16_probs(pred['mbti_16'], pred.get('mbti_16_logit'))
         en = self._adjust_ennea_probs(pred['ennea'], pred.get('ennea_logit'))
         w = float(panel.letter_weight(np, n_words))
         lt = panel.letters_to_types(np, m4[None, :])[0]
@@ -489,7 +501,7 @@ class LiveEngine:
             }
             neural_w = {'qwen35_4b_int8': 1.0}
             ens_label = (
-                'v2.2.1 Per-Task Ensemble (Qwen3.5-4B INT8 + Rank-4 Head Surgery & Ennea Prior Cal · O 100%Q · CEAN 85/15 · MBTI4 90/10)'
+                'v2.2.2 Per-Task Ensemble (Qwen3.5-4B INT8 + Rank-4 Surgery · MBTI16 & Ennea Prior Cal · O 100%Q · CEAN 85/15)'
                 if v22 else
                 'v2.1 Per-Task Ensemble (Qwen3.5-4B INT8 + TF-IDF · B5 85/15 · MBTI4 90/10 · Types/Ennea 100% Qwen)'
             )

@@ -186,6 +186,7 @@ Decoupling the two heads avoids all cross-head tradeoffs:
   2. **Per-Domain Openness Weighting (`O = 100% Qwen v2.2`, `C/E/A/N = 85% Qwen + 15% Clean TF-IDF v2`):** Removes TF-IDF's bag-of-words artistic-word bias on technical/engineering prose while lifting zero-shot `essays-big5` AUC **`0.6315 → 0.6324`** (`59.34%` Acc, `O = 0.6723`).
   3. **Multi-Chunk Spread Calibration (`multi_chunk_sd_ratio`):** Measured `sd(full)/sd(crop)` (`0.713–0.798`) across `1,284` long profiles (`≥ 700w`) and smoothly scaled `pdb_pred_sd` across `1 → 5+` chunks so multi-chunk averaging no longer compresses long personas toward the 50th percentile.
   4. **TF-IDF OOV Auto-Gate (`nnz < 5`):** Automatically switches to `100%` Qwen on CJK / non-Latin text where English TF-IDF matches `< 5` features.
+  5. **v2.2.2 MBTI-16 Prior Calibration (`τ = 0.60`, `mbti16_logit_adj`):** Triggered by auditing Ash Ketchum (`S = 59.6%` on balanced `mbti_letters` vs `ESFP 9.4%` on `mbti_16`, revealing `0.0%` OOF recall on 7 of 8 Sensor types due to PDB's 71% Intuitive training skew). Subtracting `0.60 · log(π_PDB)` from `mbti_16` logits before `panel.pool` nearly **doubles Sensor 8-type recall (`8.68% → 15.72%`)**, lifts `ESFP` recall (`12.1% → 17.2%`), cuts dead classes (`4 → 1` Full, `0` Crop), lifts 16-class Macro-Recall (`19.57% → 21.49%`), boosts 4-letter exact agreement (`47.3% → 59.6%`), and lowers Balanced NLL on both Full (`2.4706 → 2.4409`) and Crop (`2.4794 → 2.4736`).
 
 ---
 

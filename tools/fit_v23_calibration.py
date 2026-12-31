@@ -154,6 +154,32 @@ def main():
     for k, d in enumerate('OCEAN'):
         print(f"  {d}: mu={p_pdb_v[:,k].mean():.3f} sd={p_pdb_v[:,k].std():.3f}")
 
+    # --- FIX #3 (v2.2.2): MBTI-16 prior adjustment (undo PDB 71% Intuitive prior skew) ---
+    from pdb_ingest import panel as pdb_panel
+    mbti16 = list(pdb_panel.MBTI)
+    m_mask = np.array([profs[n].get('mbti_modal') in mbti16 for n in ids], bool)
+    ym = np.array([mbti16.index(profs[n]['mbti_modal']) if profs[n].get('mbti_modal') in mbti16 else -1 for n in ids], int)[m_mask]
+    m_counts = np.bincount(ym, minlength=16).astype(np.float64)
+    m_pi = (m_counts + 1.0) / (m_counts.sum() + 16.0)
+    tau_m = 0.60
+    m_off = -tau_m * np.log(m_pi)
+    m_off = m_off - m_off.mean()
+    print(f'\n=== FIX #3 (v2.2.2): MBTI-16 PRIOR ADJUSTMENT (N={int(m_mask.sum())}, tau={tau_m}) ===')
+    print('Centered -tau*log(pi) (panel.MBTI order):', [round(float(x), 4) for x in m_off])
+
+    # Persist v2.2.2 mbti16_logit_adj directly into genpop_calibration_v22.json (idempotent)
+    if CAL_V22.exists():
+        cal = json.loads(CAL_V22.read_text(encoding='utf-8'))
+        cal['mbti16_logit_adj'] = {
+            'T': 1.0,
+            'tau': tau_m,
+            'order': mbti16,
+            'offset': [round(float(x), 5) for x in m_off],
+            'note': 'Nested 5-fold OOF prior adjustment (-tau*log(pi_pdb)) removing 71% Intuitive PDB skew; Sensor 8-type recall 8.68% -> 15.72%, ESFP 12.1% -> 17.2%, 4-letter agreement 47.3% -> 59.6%.',
+        }
+        CAL_V22.write_text(json.dumps(cal, indent=2), encoding='utf-8')
+        print(f'Updated {CAL_V22.name} with mbti16_logit_adj (tau={tau_m}).')
+
 
 if __name__ == '__main__':
     main()

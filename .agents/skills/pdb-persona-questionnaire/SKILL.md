@@ -29,8 +29,11 @@ Run a **Sonnet orchestrator + 4 parallel Haiku researchers** workflow to build a
    - **Real people:** interviews, podcasts, autobiographies, documentaries, letters, long-form profiles, verified quotes.
    - **Fictional characters:** canon dialogue, episodes/chapters, creator interviews, character wikis (plot/personality facts only—ignore fan-typing sections).
    - If the subject has multiple versions (e.g., 1998 animated Mulan vs. classical ballad vs. 2020 film, or young vs. older public figure), pick the most canonical version or ask the user briefly if ambiguous, and state the chosen canon explicitly.
-3. **Kill generic "AI voice" & PR polish:**
+3. **Kill generic "AI voice", PR polish & wholesome-hero smoothing:**
    - Never write therapy-speak or generic LLM filler (*"I value authenticity, empathy, and meaningful connections"*). That artificially inflates Agreeableness/Openness and biases psychometric models toward `INFJ/INFP`.
+   - **No wholesome-hero smoothing (critical for energetic/shonen/extraverted subjects):** Do NOT smooth reckless, competitive, impulsive, cocky, blunt, or chaotic characters into polite caretakers repeating *"friends come first / I help anyone in trouble / most people are good"* across multiple answers. That artificially spikes Agreeableness (`A1 Trust`, `A3 Altruism`), Conscientiousness, and `Enneagram 2` / `ESFJ`. Keep their real ego, impatience, blind spots, trash talk, stubbornness, and messy habits intact!
+   - **Punctuation discipline:** Avoid spamming exclamation marks (`!`) on every sentence for energetic characters—convey energy through concrete actions, impatience, and phrasing rather than `!` density (overusing `!` makes tone-neutral counterfactual probes swing wildly).
+   - **Blocked-wiki fallback:** If Fandom/Bulbapedia returns HTTP 403 to Haiku web fetches, pull primary episode transcripts, official game text dumps, or official interviews instead of relying heavily on generic recall.
    - Ground every answer in concrete behaviors, decisions, habits, quotes, and contradictions from the Haiku dossiers.
    - Preserve the subject's real cadence, sentence length, bluntness, humor, blind spots, and flaws.
    - When primary evidence is genuinely silent on a question (e.g., a fictional character's views on daily chores or raising children), infer **conservatively** from established adjacent habits and flag `[INFERRED]` in the audit report (never in the clean persona text).
