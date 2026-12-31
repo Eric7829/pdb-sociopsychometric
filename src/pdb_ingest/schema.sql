@@ -64,3 +64,14 @@ CREATE TABLE IF NOT EXISTS text_spans (
 CREATE TABLE IF NOT EXISTS reply_context (
  profile_num BIGINT, comment_id TEXT PRIMARY KEY, context_comment_id TEXT, context_user_id TEXT, context_text TEXT
 );
+CREATE TABLE IF NOT EXISTS user_posts (
+ profile_num BIGINT NOT NULL, post_id TEXT NOT NULL, user_id TEXT, title TEXT, board_name TEXT,
+ created_at TEXT, original_text TEXT NOT NULL, raw_text TEXT NOT NULL, scrubbed_text TEXT NOT NULL,
+ word_count INTEGER, payload_json JSON,
+ PRIMARY KEY(profile_num,post_id)
+);
+CREATE TABLE IF NOT EXISTS external_bigfive_results (
+ profile_num BIGINT NOT NULL, result_id TEXT NOT NULL, source_comment_ids JSON, status TEXT,
+ domains_json JSON, facets_json JSON, raw_json JSON, error TEXT,
+ PRIMARY KEY(profile_num,result_id)
+);

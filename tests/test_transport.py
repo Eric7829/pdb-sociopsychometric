@@ -44,9 +44,9 @@ async def test_challenge_and_retry_limit(tmp_path):
     async def sleep(n): pass
     with pytest.raises(AccessBlocked):
         await JsonTransport(Request([Response(403,{})]),tmp_path,sleep=sleep).get('/api/v1/profile/1')
-    r=Request([Response(503,{})]*3)
+    r=Request([Response(503,{})]*5)
     with pytest.raises(RuntimeError): await JsonTransport(r,tmp_path,sleep=sleep).get('/api/v1/profile/1')
-    assert r.calls==3
+    assert r.calls==5
 
 async def test_request_interval_is_configurable(tmp_path):
     slept=[]; now=[0.0]

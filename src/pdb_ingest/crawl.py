@@ -8,7 +8,7 @@ async def collect_pages(fetch, limit=None):
     while True:
         page = await fetch(token)
         for item in page.items:
-            key = getattr(item, 'profile_num', getattr(item, 'comment_id', None))
+            key = getattr(item, 'profile_num', getattr(item, 'comment_id', getattr(item, 'post_id', None)))
             if key is None:
                 key = item
             if key not in seen_ids:
@@ -42,15 +42,45 @@ def match_creator(profile, comments):
     return CreatorMatch(matching, 'USERNAME', 'MATCHED')
 
 
-async def collect_comments(client, profile_num, max_comments=None):
+async def collect_comments(client, profile_num, max_comments=None, *, creator_id=None, smart_comments=False, max_top_pages=5, creator_replies_only=False):
     """Returns (comments, truncated). max_comments caps top-level threads (pinned ones come first in the stream);
-    replies are fetched only for kept threads."""
-    limit = None if max_comments is None else max_comments + 1
-    comments = await collect_pages(lambda token: client.comments(profile_num, token), limit)
-    truncated = max_comments is not None and len(comments) > max_comments
-    comments = comments[:max_comments] if truncated else comments
+    replies are fetched only for kept threads. With smart_comments=True and creator_id set, scans up to max_top_pages
+    top-level pages and keeps EVERY creator-authored top-level comment (never discarding creator posts past max_comments).
+    With creator_replies_only=True, only fetches reply streams under pinned or creator-authored comments (5-10x faster)."""
+    cid = str(creator_id) if creator_id is not None else None
+    if smart_comments and max_comments is not None:
+        token, seen_tokens, seen_ids, top_all, pages_read, hit_end = None, set(), set(), [], 0, False
+        while pages_read < max_top_pages:
+            page = await client.comments(profile_num, token)
+            pages_read += 1
+            for item in page.items:
+                if item.comment_id not in seen_ids:
+                    seen_ids.add(item.comment_id)
+                    top_all.append(item)
+            if page.terminal:
+                if page.next_token is not None:
+                    raise SchemaError('Terminal page also contains a continuation token')
+                hit_end = True
+                break
+            if page.next_token is None:
+                raise SchemaError('No pagination terminal signal or continuation token')
+            if page.next_token in seen_tokens:
+                raise PaginationError('Repeated pagination token')
+            seen_tokens.add(page.next_token)
+            token = page.next_token
+        truncated = not hit_end or len(top_all) > max_comments
+        kept = []
+        for idx, c in enumerate(top_all):
+            if idx < max_comments or c.is_pinned or (cid is not None and c.author_id == cid):
+                kept.append(c)
+        comments = kept
+    else:
+        limit = None if max_comments is None else max_comments + 1
+        comments = await collect_pages(lambda token: client.comments(profile_num, token), limit)
+        truncated = max_comments is not None and len(comments) > max_comments
+        comments = comments[:max_comments] if truncated else comments
     all_comments = {c.comment_id: c for c in comments}
-    queue = list(comments)
+    queue = [c for c in comments if not creator_replies_only or c.is_pinned or (cid is not None and c.author_id == cid)]
     visited = set()
     while queue:
         comment = queue.pop(0)

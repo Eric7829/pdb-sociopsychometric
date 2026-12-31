@@ -10,6 +10,7 @@ import statistics
 import uuid
 from . import formm
 from .llm import LlmError,ToolCallError
+from .quality import clean_segments
 from .text import words
 
 PROMPT_VERSION='stage3-v1'
@@ -125,11 +126,19 @@ def corpus_text(segments,view='raw',max_words=None):
         text_of=lambda s:(s.raw_text if view=='raw' else s.scrubbed_text).strip()
         rank={'PINNED_COMMENT':0,'GOOGLE_DOC':1}
         order=sorted(range(len(segments)),key=lambda i:(rank.get(segments[i].source_type,2),-words(text_of(segments[i]))))
-        keep=set(); used=0
+        keep={}; used=0
         for i in order:
-            n=words(text_of(segments[i]))
-            if n and used+n<=max_words: keep.add(i); used+=n
-        segments=[s for i,s in enumerate(segments) if i in keep]
+            t=text_of(segments[i]); n=words(t)
+            if not n: continue
+            if used+n<=max_words:
+                keep[i]=t; used+=n
+            elif max_words-used>=150:
+                keep[i]=' '.join(t.split()[:max_words-used]); used=max_words; break
+        parts=[]
+        for i,s in enumerate(segments):
+            if i in keep: parts.append(f'## {SOURCE_LABELS.get(s.source_type,s.source_type)}\n{keep[i]}')
+        corpus='\n\n'.join(parts)
+        return re.sub(r'</?\s*biographical_corpus\s*>','[corpus tag removed]',corpus,flags=re.I)
     parts=[]
     for s in segments:
         text=(s.raw_text if view=='raw' else s.scrubbed_text).strip()
@@ -220,14 +229,15 @@ def response_style(ipip_responses,formm_answers):
             'ipip_mean_raw':statistics.fmean(ipip_responses),'ipip_sd_raw':statistics.pstdev(ipip_responses),
             'form_m_a_share':sum(v=='A' for v in formm_answers.values())/len(formm_answers)}
 
-async def run_battery(llm,profile_num,segments,*,view='raw',temperature=.7,seed=0,retries=2,prompt_version=PROMPT_VERSION,reflections=None):
+async def run_battery(llm,profile_num,segments,*,view='raw',temperature=.7,seed=0,retries=2,prompt_version=PROMPT_VERSION,reflections=None,stored_view=None,max_words=None):
     """Each call is independent and shares the same system prefix (cache-friendly, no cross-block anchoring)."""
-    corpus=corpus_text(segments,view,CORPUS_CAPS.get(prompt_version))
+    cap=max_words if max_words is not None else CORPUS_CAPS.get(prompt_version)
+    corpus=corpus_text(segments,view,cap)
     if STYLES[prompt_version].startswith('predict') and not reflections: raise ValueError('The predict style needs expert reflections')
     system=PROMPTS[prompt_version].format(corpus=corpus,reflections='\n'.join(f'- {x}' for x in reflections or []))
     ipip=load_ipip(); ipip_items=ipip.load_items()
     run={'run_id':uuid.uuid4().hex,'profile_num':profile_num,'model':llm.model,'prompt_version':prompt_version,
-         'text_view':view,'temperature':temperature,'seed':seed,'started_at':datetime.now(timezone.utc).isoformat(),
+         'text_view':stored_view or view,'temperature':temperature,'seed':seed,'started_at':datetime.now(timezone.utc).isoformat(),
          'corpus_sha256':hashlib.sha256(corpus.encode('utf-8')).hexdigest(),'corpus_words':words(corpus),
          'calls':[],'results':{},'complete':False,'error':None}
     async def one(name,prompt,tool,keys):
@@ -278,26 +288,41 @@ def usage_totals(run):
     return total
 
 async def assess(store,llm,profile_nums=(),*,runs=1,view='raw',temperature=.7,seed=0,min_words=200,concurrency=4,limit=None,
-                 prompt_version=PROMPT_VERSION):
-    """Run missing batteries (up to `runs` complete runs per profile and prompt/model/view) for complete profiles."""
+                 prompt_version=PROMPT_VERSION,clean_corpus=False,max_words=None,max_budget=None,skip_any_assessed=False):
+    """Run missing batteries (up to `runs` complete runs per profile and prompt/model/view) for complete profiles.
+    With clean_corpus=True, strips textbook Google Docs, emoji checklists and banter replies and includes bio_quote + user_posts.
+    With max_words, caps corpus words cleanly (pinned -> docs -> longest comments/posts) to bound token cost.
+    With max_budget, stops starting new jobs once cumulative USD spend reaches max_budget.
+    With skip_any_assessed, skips profiles that already have a complete run under prompt_version in ANY text_view."""
     if not profile_nums:
         profile_nums=[r[0] for r in store.connection.execute('SELECT p.profile_num FROM profiles p LEFT JOIN crawl_queue q USING(profile_num) '
                                                             'WHERE p.complete ORDER BY q.discovery_rank NULLS LAST,p.profile_num').fetchall()]
+    shared_keys=store.shared_document_keys() if clean_corpus else ()
+    stored_view=f'{view}_clean' if clean_corpus else view
+    already_any=({r[0] for r in store.connection.execute('SELECT DISTINCT profile_num FROM agent_runs WHERE complete AND prompt_version=?',[prompt_version]).fetchall()}
+                 if skip_any_assessed else set())
     jobs=[]; skipped=[]
     for n in profile_nums:
+        if n in already_any: continue
         snapshot=store.load_snapshot(n)
         if snapshot is None or not snapshot.complete:
             skipped.append({'profile_num':n,'reason':'no complete snapshot'}); continue
-        corpus_words=words(corpus_text(snapshot.segments,view))
+        if clean_corpus:
+            reply_ids={c.comment_id for c in snapshot.creator_match.comments if c.parent_id}
+            segs=clean_segments(snapshot,reply_ids=reply_ids,shared_doc_keys=shared_keys,include_bio=True,extra_posts=store.load_user_posts(n))
+        else:
+            segs=snapshot.segments
+        corpus_words=words(corpus_text(segs,view))
         if corpus_words<min_words:
             skipped.append({'profile_num':n,'reason':f'corpus has {corpus_words} words (<{min_words})'}); continue
-        done=store.completed_runs(n,llm.model,prompt_version,view)
-        jobs+=[(n,snapshot.segments,seed+k*1000) for k in range(done,runs)]
+        done=store.completed_runs(n,llm.model,prompt_version,stored_view)
+        jobs+=[(n,segs,seed+k*1000) for k in range(done,runs)]
     jobs=jobs[:limit] if limit else jobs
-    gate=asyncio.Semaphore(concurrency); stopped=[]; locks={}
+    gate=asyncio.Semaphore(concurrency); stopped=[]; locks={}; spent=[0.0]
     async def reflections_for(n,segments):
         # Generated once per profile/corpus and reused across runs, like Stanford's fixed agent memory.
-        corpus=corpus_text(segments,view,CORPUS_CAPS.get(prompt_version)); sha=hashlib.sha256(corpus.encode('utf-8')).hexdigest()
+        cap=max_words if max_words is not None else CORPUS_CAPS.get(prompt_version)
+        corpus=corpus_text(segments,view,cap); sha=hashlib.sha256(corpus.encode('utf-8')).hexdigest()
         async with locks.setdefault(n,asyncio.Lock()):
             cached=store.load_reflections(n,sha,llm.model,prompt_version)
             if cached is not None: return cached,0.0
@@ -309,6 +334,8 @@ async def assess(store,llm,profile_nums=(),*,runs=1,view='raw',temperature=.7,se
     async def job(n,segments,run_seed):
         async with gate:
             if stopped: return None
+            if max_budget is not None and spent[0]>=max_budget:
+                stopped.append(f'Budget cap reached (${spent[0]:.4f} >= ${max_budget:.2f})'); return None
             reflections=None; extra=0.0
             if STYLES[prompt_version].startswith('predict'):
                 try:
@@ -317,11 +344,14 @@ async def assess(store,llm,profile_nums=(),*,runs=1,view='raw',temperature=.7,se
                     if isinstance(error,LlmError) and not isinstance(error,ToolCallError): stopped.append(f'{type(error).__name__}: {error}')
                     print(json.dumps({'event':'assessed','profile_num':n,'complete':False,'error':f'reflections: {error}'}),flush=True)
                     return False,0.0
-            run=await run_battery(llm,n,segments,view=view,temperature=temperature,seed=run_seed,prompt_version=prompt_version,reflections=reflections)
-        usage=usage_totals(run); usage['cost']+=extra; store.save_agent_run(run,usage)
+            run=await run_battery(llm,n,segments,view=view,temperature=temperature,seed=run_seed,prompt_version=prompt_version,
+                                  reflections=reflections,stored_view=stored_view,max_words=max_words)
+        usage=usage_totals(run); usage['cost']+=extra; spent[0]+=usage['cost']; store.save_agent_run(run,usage)
         if run.get('fatal'): stopped.append(run['error'])
+        elif max_budget is not None and spent[0]>=max_budget: stopped.append(f'Budget cap reached (${spent[0]:.4f} >= ${max_budget:.2f})')
         print(json.dumps({'event':'assessed','profile_num':n,'run_id':run['run_id'],'complete':run['complete'],
-                          'form_m':run.get('evaluation',{}).get('form_m_mbti'),'cost_usd':round(usage['cost'],5),'error':run['error']}),flush=True)
+                          'form_m':run.get('evaluation',{}).get('form_m_mbti'),'cost_usd':round(usage['cost'],5),
+                          'total_cost_usd':round(spent[0],4),'error':run['error']}),flush=True)
         return run['complete'],usage['cost']
     results=[r for r in await asyncio.gather(*(job(*j) for j in jobs)) if r is not None]
     return {'runs':len(results),'succeeded':sum(ok for ok,_ in results),'failed':sum(not ok for ok,_ in results),

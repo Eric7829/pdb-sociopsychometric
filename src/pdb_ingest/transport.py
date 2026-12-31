@@ -20,7 +20,7 @@ class JsonTransport:
     async def get(self, path):
         url = path if path.startswith('https://') else 'https://api.personality-database.com'+path
         if not allowed_url(url): raise ValueError('Disallowed API endpoint')
-        for attempt in range(3):
+        for attempt in range(5):
             if self.last_request is not None:
                 await self.sleep(max(0,self.interval-(self.clock()-self.last_request)))
             self.last_request=self.clock()
@@ -37,14 +37,14 @@ class JsonTransport:
                         raise AccessBlocked(f"HTTP 403: {str(payload['message'])[:200]}")
                 if response.status in (401,403): raise AccessBlocked(f'HTTP {response.status}: login or challenge required')
                 if response.status==429 or response.status>=500:
-                    if attempt==2: raise RuntimeError(f'API retry limit: HTTP {response.status}')
+                    if attempt==4: raise RuntimeError(f'API retry limit: HTTP {response.status}')
                     delay=response.headers.get('retry-after','')
                     try:
                         retry=float(delay)
                     except ValueError:
                         try: retry=max(0,(parsedate_to_datetime(delay)-datetime.now(timezone.utc)).total_seconds())
                         except (TypeError,ValueError): retry=0
-                    await self.sleep(max(2**(attempt+1),retry))
+                    await self.sleep(min(60,max(2**(attempt+1),retry)))
                     continue
                 if response.status != 200: raise RuntimeError(f'API HTTP {response.status}')
                 if 'json' not in response.headers.get('content-type',''):
@@ -60,7 +60,7 @@ class JsonTransport:
                     raise AccessBlocked(payload.get('message','Login required'))
                 return self.recorder.record('GET',url,None,response.status,payload,self.attempt)
             except (TimeoutError,OSError) as error:
-                if attempt==2: raise RuntimeError('API transport retry limit') from error
-                await self.sleep(2**(attempt+1))
+                if attempt==4: raise RuntimeError('API transport retry limit') from error
+                await self.sleep(min(60,2**(attempt+1)))
             finally:
                 if response is not None: await response.dispose()

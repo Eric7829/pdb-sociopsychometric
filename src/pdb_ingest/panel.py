@@ -9,6 +9,7 @@ from .audits import letter_share,spearman
 from .battery import load_ipip
 from .encoder_text import clean,encoder_view
 from .text import words
+from .llm import DEFAULT_MODEL
 
 STATIC=Path(__file__).resolve().parent/'panel_static'
 DOMAINS='OCEAN'
@@ -90,18 +91,23 @@ def l2(np,X):
 def modal(counts):
     return max(counts,key=lambda k:(counts[k],k)) if counts and sum(counts.values()) else None
 
-def load_rows(conn,samples=('top',),prompt_version='stage3-v1'):
-    """profile_num -> {'mbti_counts','ennea_counts','ipip' (raw domains), 'pct' (percentiles), 'form_m', 'agent_ennea'}."""
+def load_rows(conn,samples=('top',),prompt_version='stage3-v1',*,model=DEFAULT_MODEL,text_view='raw',corpus_hashes=None):
+    """Profile targets from one explicit agent source; lowest seed, newest finished run breaks ties.
+    corpus_hashes optionally requires each profile's selected run to match that corpus. No fallback to another source."""
     marks=','.join('?'*len(samples)); rows={}
     for (n,) in conn.execute(f"SELECT p.profile_num FROM profiles p {SAMPLE_JOIN} WHERE p.complete AND coalesce(q.sample,'top') IN ({marks})",list(samples)).fetchall():
         rows[n]={}
     for n,system,counts,eligible in conn.execute('SELECT profile_num,system_name,vote_counts_json,training_eligible FROM vote_distributions').fetchall():
         if n in rows and eligible and system in ('MBTI','ENNEAGRAM'): rows[n]['mbti_counts' if system=='MBTI' else 'ennea_counts']=json.loads(counts)
-    for n,domains,form_m,ennea in conn.execute('''SELECT r.profile_num,e.ipip_domains_json,e.form_m_mbti,e.agent_self_enneagram FROM agent_runs r
-            JOIN psychometric_evaluations e ON e.run_id=r.run_id WHERE r.complete AND r.prompt_version=? ORDER BY r.seed''',[prompt_version]).fetchall():
+    for n,domains,form_m,ennea,run_id,seed,sha in conn.execute('''SELECT r.profile_num,e.ipip_domains_json,e.form_m_mbti,e.agent_self_enneagram,
+            r.run_id,r.seed,r.corpus_sha256 FROM agent_runs r JOIN psychometric_evaluations e ON e.run_id=r.run_id
+            WHERE r.complete AND r.prompt_version=? AND r.model=? AND r.text_view=?
+            ORDER BY r.seed,r.finished_at DESC NULLS LAST,r.run_id DESC''',[prompt_version,model,text_view]).fetchall():
+        if corpus_hashes is not None and (not sha or n not in corpus_hashes or corpus_hashes[n]!=sha): continue
         if n in rows and 'ipip' not in rows[n]:
             d=json.loads(domains)
             rows[n].update(ipip={k:d[k]['raw'] for k in DOMAINS},pct={k:d[k]['percentile'] for k in DOMAINS},form_m=form_m,agent_ennea=ennea)
+            rows[n]['agent_label']={'run_id':run_id,'seed':seed,'corpus_sha256':sha,'model':model,'prompt_version':prompt_version,'text_view':text_view}
     return rows
 
 def agent_types(ids):

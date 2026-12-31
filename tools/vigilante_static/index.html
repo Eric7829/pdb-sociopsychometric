@@ -1,0 +1,1054 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>VIGILANTE // Psychometric Lab</title>
+<style>
+  @font-face { font-family: 'GrimsAcid'; src: url('/vassets/fonts/GrimsAcid-8MEKD.otf') format('opentype'); font-display: swap; }
+  @font-face { font-family: 'HelveticaNow'; src: url('/vassets/fonts/HelveticaNowDisplay-Regular.ttf') format('truetype'); font-weight: 400; font-display: swap; }
+  @font-face { font-family: 'HelveticaNow'; src: url('/vassets/fonts/HelveticaNowDisplay-Medium.ttf') format('truetype'); font-weight: 500; font-display: swap; }
+  @font-face { font-family: 'HelveticaNow'; src: url('/vassets/fonts/HelveticaNowDisplay-Bold.ttf') format('truetype'); font-weight: 700; font-display: swap; }
+  @font-face { font-family: 'HelveticaNow'; src: url('/vassets/fonts/HelveticaNowDisplay-Black.ttf') format('truetype'); font-weight: 900; font-display: swap; }
+
+  :root {
+    --bg: #fffffe;
+    --ink: #171717;
+    --muted: #737373;
+    --line: #000000;
+    --line-soft: #e5e5e5;
+    --surface: #fafafa;
+    --Se: #B4F6FF; --Si: #FFF8B4; --Ne: #FFC7F8; --Ni: #DEB4FF;
+    --Te: #B4C4FF; --Ti: #FBC497; --Fe: #FFB4B4; --Fi: #DDFF9C;
+    --spectrum: linear-gradient(90deg, #FFC7F8, #FFB4B4, #FFDDB4, #FFF8B4, #DDFF9C, #B4F6FF, #B4C4FF, #DEB4FF, #FFC7F8);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: 'HelveticaNow', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    min-height: 100vh;
+    max-width: 100%;
+    overflow-x: clip;
+  }
+  .lab-grid > *, .sub-grid > *, .facet-grid > *, .specimen-top > *, .miss-grid > * { min-width: 0; }
+  .mono { font-family: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Menlo, monospace; }
+  .grims { font-family: 'GrimsAcid', 'HelveticaNow', sans-serif; }
+
+  /* Animated Vigilante Spectrum Bar */
+  @keyframes spectrumSlide { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }
+  .spectrum-bar {
+    height: 6px; width: 100%;
+    background-image: var(--spectrum);
+    background-size: 200% 100%;
+    animation: spectrumSlide 9s linear infinite;
+  }
+
+  /* Header */
+  header {
+    position: sticky; top: 0; z-index: 40;
+    background: rgba(255,255,254,0.92);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--line);
+  }
+  .header-inner {
+    max-width: 1280px; margin: 0 auto; padding: 14px 24px;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand img { width: 32px; height: 32px; }
+  .brand-title { font-weight: 900; letter-spacing: 0.12em; font-size: 14px; text-transform: uppercase; }
+  .brand-sub { font-size: 10px; letter-spacing: 0.28em; text-transform: uppercase; color: var(--muted); }
+
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tab-btn {
+    border: 1.5px solid transparent; background: transparent; color: var(--ink);
+    padding: 7px 15px; border-radius: 999px; cursor: pointer;
+    font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+    transition: all 0.18s ease;
+  }
+  .tab-btn:hover { border-color: #000; }
+  .tab-btn.active { background: #000; color: #fff; border-color: #000; }
+
+  .model-pills { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .status-pill {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+    padding: 4px 10px; border-radius: 999px; border: 1px solid #d4d4d4;
+    display: inline-flex; align-items: center; gap: 6px; background: #fff;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #d4d4d4; display: inline-block; }
+  .dot.live { background: #10b981; box-shadow: 0 0 0 3px rgba(16,185,129,0.2); }
+  .dot.wait { background: #f59e0b; animation: pulse 1.6s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+  /* Hero band with subtle Vigilante diagonal facet grid */
+  .hero-band {
+    position: relative; overflow: hidden; border-bottom: 1px solid var(--line); background: #fff;
+  }
+  .hero-grid-bg {
+    position: absolute; inset: 0; pointer-events: none; opacity: 0.055;
+    background-image: linear-gradient(135deg, #000 1px, transparent 1px), linear-gradient(45deg, #000 1px, transparent 1px);
+    background-size: 46px 46px;
+  }
+  .container { max-width: 1280px; margin: 0 auto; padding: 28px 24px 64px; position: relative; }
+
+  .section-label { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .diamond { width: 11px; height: 11px; transform: rotate(45deg); border-radius: 2px; border: 1px solid rgba(0,0,0,0.25); flex-shrink: 0; }
+  .section-label span { font-size: 11px; font-weight: 700; letter-spacing: 0.3em; text-transform: uppercase; color: var(--muted); }
+
+  /* Assessor layout */
+  .lab-grid { display: grid; grid-template-columns: 1.05fr 1.25fr; gap: 28px; align-items: start; }
+  @media (max-width: 980px) { .lab-grid { grid-template-columns: 1fr; } }
+
+  .card {
+    background: #fff; border: 1.5px solid #000; border-radius: 20px; padding: 22px 24px;
+    box-shadow: 4px 4px 0 #000;
+  }
+  .card-soft {
+    background: var(--surface); border: 1px solid var(--line-soft); border-radius: 16px; padding: 18px 20px;
+  }
+
+  textarea#inputText {
+    width: 100%; min-height: 230px; padding: 16px; border: 1.5px solid #000; border-radius: 14px;
+    font-family: 'HelveticaNow', sans-serif; font-size: 15px; line-height: 1.55; resize: vertical;
+    background: #fffffe; color: var(--ink); outline: none; transition: box-shadow 0.15s;
+  }
+  textarea#inputText:focus { box-shadow: 0 0 0 3px #DEB4FF; }
+
+  .presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 14px; }
+  .preset-btn {
+    border: 1px solid #d4d4d4; background: #fff; color: #404040; border-radius: 999px;
+    padding: 5px 11px; font-size: 11.5px; font-weight: 600; cursor: pointer; transition: all 0.15s;
+  }
+  .preset-btn:hover { border-color: #000; color: #000; background: #fafafa; }
+
+  .btn-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .btn-black {
+    background: #000; color: #fff; border: 2px solid #000; border-radius: 999px;
+    padding: 11px 24px; font-size: 13px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+    cursor: pointer; transition: transform 0.15s, box-shadow 0.15s;
+  }
+  .btn-black:hover { transform: translateY(-1px); box-shadow: 0 6px 18px rgba(0,0,0,0.18); }
+  .btn-black:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+  .btn-outline {
+    background: #fff; color: #000; border: 2px solid #000; border-radius: 999px;
+    padding: 10px 20px; font-size: 12.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+    cursor: pointer; transition: all 0.15s;
+  }
+  .btn-outline:hover { background: #000; color: #fff; }
+
+  /* Model Selector Bar */
+  .model-switch { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 18px; }
+  .ms-btn {
+    border: 1.5px solid #e5e5e5; background: #fff; padding: 6px 13px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 700; cursor: pointer; color: #525252; transition: all 0.15s;
+  }
+  .ms-btn.active { background: #000; color: #fff; border-color: #000; }
+  .ms-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+  /* Specimen Hero Type Display */
+  .specimen-top {
+    display: grid; grid-template-columns: auto 1fr; gap: 22px; align-items: center;
+    padding-bottom: 18px; border-bottom: 1.5px solid #000; margin-bottom: 18px;
+  }
+  .type-code-big {
+    font-size: 64px; line-height: 0.95; letter-spacing: 0.07em; position: relative; display: inline-block;
+  }
+  .type-underline { height: 8px; border-radius: 4px; margin-top: 6px; }
+  .badge-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .pill {
+    font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px;
+    border: 1px solid rgba(0,0,0,0.18); background: #fff;
+  }
+
+  /* Vigilante Dichotomy Bars */
+  .dich-list { display: flex; flex-direction: column; gap: 12px; }
+  .dich-head { display: flex; justify-content: space-between; font-size: 12.5px; font-weight: 700; margin-bottom: 4px; }
+  .dich-track { height: 9px; background: #f0f0f0; border-radius: 999px; overflow: hidden; border: 1px solid rgba(0,0,0,0.08); }
+  .dich-fill { height: 100%; border-radius: 999px; transition: width 0.35s ease; }
+
+  /* Cognitive Crystal Stack */
+  .crystal-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 16px 0; }
+  .crystal-tile {
+    border: 1.5px solid #e5e5e5; border-radius: 14px; padding: 12px 8px; text-align: center;
+    cursor: pointer; transition: all 0.16s; background: #fff;
+  }
+  .crystal-tile:hover, .crystal-tile.active { border-color: #000; transform: translateY(-2px); box-shadow: 2px 2px 0 #000; }
+  .crystal-gem {
+    width: 34px; height: 34px; margin: 0 auto 8px; transform: rotate(45deg); border-radius: 6px;
+    border: 1.5px solid #000; display: flex; align-items: center; justify-content: center;
+  }
+  .crystal-gem span { transform: rotate(-45deg); font-weight: 900; font-size: 12px; }
+  .crystal-role { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: var(--muted); }
+
+  /* Big Five + 30 Facets + Enneagram */
+  .sub-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 18px; }
+  @media (max-width: 720px) { .sub-grid { grid-template-columns: 1fr; } }
+  .bar-item { margin-bottom: 9px; }
+  .bar-item-head { display: flex; justify-content: space-between; font-size: 12px; font-weight: 700; margin-bottom: 3px; }
+  .bar-track { height: 8px; background: #f1f1f1; border-radius: 999px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 999px; transition: width 0.35s ease; }
+
+  .facet-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+  @media (max-width: 960px) { .facet-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 560px) { .facet-grid { grid-template-columns: 1fr; } }
+  .facet-col { border: 1px solid #e5e5e5; border-radius: 12px; padding: 10px; background: #fff; min-width: 0; }
+  .facet-col h5 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; border-bottom: 1px solid #000; padding-bottom: 4px; margin-bottom: 7px; word-break: break-word; }
+  .facet-row { display: flex; justify-content: space-between; font-size: 12px; padding: 3px 0; gap: 8px; }
+
+  @media (max-width: 640px) {
+    header { position: static; }
+    .header-inner { padding: 12px 14px; gap: 10px; }
+    .brand-title { font-size: 13px; }
+    .brand-sub { font-size: 9.5px; letter-spacing: 0.16em; }
+    .tabs { gap: 4px; }
+    .tab-btn { padding: 6px 10px; font-size: 11px; }
+    .container { padding: 16px 12px 48px; }
+    .card { padding: 14px 14px; border-radius: 16px; box-shadow: 2px 2px 0 #000; }
+    .card-soft { padding: 12px 12px; }
+    .specimen-top { grid-template-columns: 1fr; gap: 14px; }
+    .type-code-big { font-size: 48px; }
+    .dich-head { font-size: 11.5px; flex-wrap: wrap; gap: 4px; }
+    .crystal-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .section-label span { font-size: 10px; letter-spacing: 0.18em; }
+    .btn-black, .btn-outline { width: 100%; text-align: center; }
+    textarea#inputText { min-height: 160px; font-size: 14px; padding: 12px; }
+    #crawlBox { overflow-x: auto; }
+  }
+
+  /* Sentence Attribution Heatmap */
+  .sent-card {
+    border: 1px solid #e5e5e5; border-left: 5px solid #000; border-radius: 10px;
+    padding: 10px 12px; margin-bottom: 8px; background: #fff;
+  }
+  .sent-meta { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 5px; font-size: 11px; font-weight: 700; }
+
+  /* Weakness Explorer Table */
+  .miss-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+  @media (max-width: 860px) { .miss-grid { grid-template-columns: 1fr; } }
+  .miss-card { border: 1.5px solid #000; border-radius: 14px; padding: 14px 16px; background: #fff; }
+  .miss-excerpt { font-size: 12.5px; line-height: 1.5; color: #404040; margin: 8px 0; background: #fafafa; padding: 10px; border-radius: 8px; border: 1px solid #ececec; max-height: 110px; overflow-y: auto; }
+  .tag-red { background: #FFB4B4; color: #000; }
+  .tag-green { background: #DDFF9C; color: #000; }
+  .tag-blue { background: #B4F6FF; color: #000; }
+  .tag-lav { background: #DEB4FF; color: #000; }
+
+  .hidden { display: none !important; }
+  .warn-box { background: #FFF8B4; border: 1.5px solid #000; border-radius: 12px; padding: 10px 14px; font-size: 12px; font-weight: 600; margin-top: 12px; }
+
+  /* Typing Arena Minigame */
+  .arena-grid { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 20px; align-items: start; }
+  @media (max-width: 900px) { .arena-grid { grid-template-columns: 1fr; } }
+  .mbti-picker { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+  .mbti-pick-btn {
+    border: 1.5px solid #000; border-radius: 12px; padding: 10px 6px; font-weight: 900; font-size: 14px;
+    cursor: pointer; background: #fff; color: #000; transition: all 0.14s; text-align: center;
+  }
+  .mbti-pick-btn:hover { transform: translateY(-2px); box-shadow: 2px 2px 0 #000; }
+  .mbti-pick-btn.selected { background: #000 !important; color: #fff !important; box-shadow: 3px 3px 0 #525252; }
+  .arena-prose {
+    font-size: 13.5px; line-height: 1.65; color: #171717; white-space: pre-wrap; max-height: 440px;
+    overflow-y: auto; background: #fafafa; border: 1.5px solid #e5e5e5; border-radius: 12px; padding: 14px 16px;
+  }
+  .score-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+  @media (max-width: 640px) { .score-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .score-box { background: #fff; border: 1.5px solid #000; border-radius: 12px; padding: 10px 12px; }
+  .score-val { font-size: 20px; font-weight: 900; line-height: 1.1; }
+  .score-lbl { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: var(--muted); margin-top: 3px; }
+  .vs-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+  @media (max-width: 640px) { .vs-grid { grid-template-columns: 1fr; } }
+  .vs-card { border: 1.5px solid #000; border-radius: 14px; padding: 12px; background: #fff; text-align: center; }
+  .lchip { display: inline-block; padding: 2px 6px; border-radius: 5px; font-weight: 900; margin: 0 1px; border: 1px solid #000; }
+</style>
+</head>
+<body>
+<div class="spectrum-bar"></div>
+<header>
+  <div class="header-inner">
+    <div class="brand">
+      <img src="/vassets/vigilante-logo.svg" alt="Vigilante" onerror="this.style.display='none'" />
+      <div>
+        <div class="brand-title">Vigilante // Psychometric Lab</div>
+        <div class="brand-sub mono">PDB-Only Multi-Task Engine · Weakness &amp; Sensitivity Suite</div>
+      </div>
+    </div>
+    <div class="tabs">
+      <button class="tab-btn active" onclick="switchTab('lab', this)">01 Live Assessor</button>
+      <button class="tab-btn" onclick="switchTab('arena', this)">02 Typing Arena</button>
+      <button class="tab-btn" onclick="switchTab('weaknesses', this)">03 OOF Weaknesses</button>
+      <button class="tab-btn" onclick="switchTab('crawl', this)">04 Crawl Telemetry</button>
+    </div>
+    <div class="model-pills" id="statusPills">
+      <span class="status-pill mono"><span class="dot wait"></span>Loading...</span>
+    </div>
+  </div>
+</header>
+
+<!-- TAB 01: LIVE ASSESSOR -->
+<section id="tab-lab">
+  <div class="hero-band">
+    <div class="hero-grid-bg"></div>
+    <div class="container">
+      <div class="section-label">
+        <span class="diamond" style="background: var(--Ni);"></span>
+        <span class="mono">01 / Live Text Inference &amp; Adversarial Stress Testing</span>
+      </div>
+
+      <div class="lab-grid">
+        <!-- LEFT COLUMN: INPUT & DIAGNOSTICS -->
+        <div style="display:flex; flex-direction:column; gap:18px;">
+          <div class="card">
+            <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:10px;">
+              <h2 style="font-size:18px; font-weight:900; text-transform:uppercase; letter-spacing:0.06em;">Input Specimen</h2>
+              <span class="mono" id="wordCounter" style="font-size:11px; color:var(--muted);">0 words</span>
+            </div>
+            <textarea id="inputText" placeholder="Paste any self-description, rant, journal entry, Reddit comment, non-English blurb, or adversarial prompt to probe the model's predictions and weaknesses..."></textarea>
+
+            <div class="presets">
+              <button class="preset-btn" onclick="loadPreset('stream')">Stream of Consciousness</button>
+              <button class="preset-btn" onclick="loadPreset('short')">Ultra-Short (22w)</button>
+              <button class="preset-btn" onclick="loadPreset('sarcastic')">Sarcastic Rant</button>
+              <button class="preset-btn" onclick="loadPreset('spanish')">Non-English (ES)</button>
+              <button class="preset-btn" onclick="loadPreset('academic')">3rd-Person Academic</button>
+              <button class="preset-btn" onclick="loadPreset('jargon')">Typology-Jargon Leak</button>
+            </div>
+
+            <div class="btn-row">
+              <button class="btn-black" id="assessBtn" onclick="runAssess()">Assess Specimen →</button>
+              <button class="btn-outline" id="stressBtn" onclick="runStress()">Find Weak Sentences</button>
+              <span class="mono" id="latencyBadge" style="font-size:11px; color:var(--muted);"></span>
+            </div>
+            <div id="inputWarnings"></div>
+          </div>
+
+          <!-- Scrubbing & Hygiene Debugger -->
+          <div class="card-soft" id="scrubCard" style="display:none;">
+            <div class="section-label" style="margin-bottom:8px;">
+              <span class="diamond" style="background: var(--Se);"></span>
+              <span class="mono">Hygiene &amp; Scrubbing Diff (What The Model Actually Sees)</span>
+            </div>
+            <div id="scrubStats" class="badge-row" style="margin-bottom:10px;"></div>
+            <div id="scrubRemoved" style="font-size:12px; margin-bottom:8px;"></div>
+            <div id="scrubPreview" class="mono" style="font-size:11.5px; color:#525252; max-height:110px; overflow-y:auto; background:#fff; padding:10px; border-radius:10px; border:1px solid #e5e5e5;"></div>
+          </div>
+
+          <!-- Sentence Attribution Weakness Probe -->
+          <div class="card-soft" id="stressCard" style="display:none;">
+            <div class="section-label" style="margin-bottom:8px;">
+              <span class="diamond" style="background: var(--Fe);"></span>
+              <span class="mono" id="stressHeader">Leave-One-Sentence-Out Sensitivity</span>
+            </div>
+            <p style="font-size:12px; color:#525252; margin-bottom:10px;">
+              Sentences sorted by how strongly removing them shifts the model's prediction. Great for catching brittle keyword shortcuts.
+            </p>
+            <div id="stressList"></div>
+          </div>
+        </div>
+
+        <!-- RIGHT COLUMN: VIGILANTE SPECIMEN OUTPUT -->
+        <div id="outputCol">
+          <div class="card" id="emptyState" style="text-align:center; padding:56px 28px;">
+            <div class="grims" style="font-size:48px; letter-spacing:0.08em; margin-bottom:12px;">READY TO PROBE</div>
+            <p style="color:var(--muted); max-width:420px; margin:0 auto 18px; font-size:14px; line-height:1.6;">
+              Paste your own writing or click any adversarial preset on the left. Compare <strong>v2 Distilled Ensemble</strong>, <strong>Qwen3.5-4B INT8</strong>, <strong>GTE-Distilled</strong>, and <strong>Clean TF-IDF</strong> side-by-side.
+            </p>
+            <div class="spectrum-bar" style="max-width:260px; margin:0 auto; border-radius:999px;"></div>
+          </div>
+
+          <div id="resultsWrap" class="hidden" style="display:flex; flex-direction:column; gap:18px;">
+            <div class="card">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                <span class="mono" id="ensLabel" style="font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.15em; color:var(--muted);"></span>
+              </div>
+              <div class="model-switch" id="modelSwitch"></div>
+
+              <!-- Specimen Top: GrimsAcid Type + Dichotomies -->
+              <div class="specimen-top">
+                <div>
+                  <div class="grims type-code-big" id="resType">INTJ</div>
+                  <div class="type-underline" id="resTypeLine" style="background: var(--Ni);"></div>
+                  <div class="badge-row" id="resBadges"></div>
+                </div>
+                <div class="dich-list" id="resDichs"></div>
+              </div>
+
+              <!-- Model Disagreement Radar -->
+              <div id="disagreeBox" style="margin-bottom:16px;"></div>
+
+              <!-- Cognitive Function Crystals -->
+              <div class="section-label" style="margin-bottom:6px;">
+                <span class="diamond" style="background: var(--Ti);"></span>
+                <span class="mono">Cognitive Function Stack (Click Crystal)</span>
+              </div>
+              <div class="crystal-row" id="crystalRow"></div>
+              <div id="crystalDesc" class="card-soft hidden" style="font-size:12.5px; line-height:1.55; margin-bottom:14px;"></div>
+
+              <!-- Big Five + Top-5 MBTI & Enneagram -->
+              <div class="sub-grid">
+                <div>
+                  <div class="section-label" style="margin-bottom:6px;">
+                    <span class="diamond" style="background: var(--Fi);"></span>
+                    <span class="mono">Big Five (IPIP-NEO-120 Percentiles)</span>
+                  </div>
+                  <div class="model-switch" id="calSwitch" style="margin-bottom:10px;">
+                    <button class="ms-btn active" onclick="setCalMode('genpop', this)">Gen-Pop</button>
+                    <button class="ms-btn" onclick="setCalMode('male', this)">Male Norm</button>
+                    <button class="ms-btn" onclick="setCalMode('female', this)">Female Norm</button>
+                    <button class="ms-btn" onclick="setCalMode('pdb', this)">PDB Raw</button>
+                  </div>
+                  <div id="big5Bars"></div>
+                </div>
+                <div>
+                  <div class="section-label" style="margin-bottom:8px;">
+                    <span class="diamond" style="background: var(--Ne);"></span>
+                    <span class="mono">Top-5 MBTI &amp; Enneagram</span>
+                  </div>
+                  <div id="mbtiTop5" style="margin-bottom:12px;"></div>
+                  <div id="enneaBars"></div>
+                  <div id="naranjoBox" style="margin-top:10px;"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 30 IPIP Facets Breakdown -->
+            <div class="card" id="facetsCard">
+              <div class="section-label" style="margin-bottom:4px;">
+                <span class="diamond" style="background: var(--Te);"></span>
+                <span class="mono">30 IPIP-NEO Facets (Multi-Task Neural Head)</span>
+              </div>
+              <div class="facet-grid" id="facetGrid"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- TAB 02: BEAT THE AI — MBTI TYPING ARENA -->
+<section id="tab-arena" class="hidden">
+  <div class="container">
+    <div class="section-label">
+      <span class="diamond" style="background: var(--Ne);"></span>
+      <span class="mono">02 / Beat The AI — Blind PDB Profile Typing Arena</span>
+    </div>
+
+    <div class="score-strip">
+      <div class="score-box"><div class="score-val mono" id="gRounds">0</div><div class="score-lbl mono">Rounds Played</div></div>
+      <div class="score-box"><div class="score-val mono" id="gExact">0 vs 0</div><div class="score-lbl mono">Exact Hits (You vs AI)</div></div>
+      <div class="score-box"><div class="score-val mono" id="gLetters">— vs —</div><div class="score-lbl mono">Letter Acc (You vs AI)</div></div>
+      <div class="score-box"><div class="score-val mono" id="gStreak">0 🔥</div><div class="score-lbl mono">Your Exact Streak</div></div>
+    </div>
+
+    <div class="model-switch" style="margin-bottom:14px;">
+      <button class="ms-btn active" id="gmFull" onclick="setGameOpt('mode','full',this)">Full Profile</button>
+      <button class="ms-btn" id="gmCrop" onclick="setGameOpt('mode','crop',this)">250w Excerpt (Hard)</button>
+      <span style="width:10px;"></span>
+      <button class="ms-btn active" id="gfEn" onclick="setGameOpt('filter','en',this)">English Only</button>
+      <button class="ms-btn" id="gfHard" onclick="setGameOpt('filter','hard',this)">Rare / Disagreed</button>
+      <button class="ms-btn" id="gfAll" onclick="setGameOpt('filter','all',this)">All Languages</button>
+    </div>
+
+    <div class="arena-grid">
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+          <h2 style="font-size:16px; font-weight:900; text-transform:uppercase; letter-spacing:0.06em;">Scrubbed Profile &amp; Questionnaire</h2>
+          <span class="pill mono" id="gameMeta">Loading profile...</span>
+        </div>
+        <div class="arena-prose" id="gameProse">Loading blind profile...</div>
+      </div>
+
+      <div style="display:flex; flex-direction:column; gap:16px;">
+        <div class="card" id="gamePickCard">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <h3 style="font-size:14px; font-weight:900; text-transform:uppercase; letter-spacing:0.06em;">Pick Their MBTI Type</h3>
+            <span class="mono" style="font-size:11px; color:var(--muted);">Zero typology leaks</span>
+          </div>
+          <div class="mbti-picker" id="mbtiPicker"></div>
+          <div class="btn-row" style="margin-top:10px;">
+            <button class="btn-black" id="gameLockBtn" onclick="submitGameGuess()" disabled>Lock In Guess →</button>
+            <button class="btn-outline" onclick="loadNextGame()">Skip Profile</button>
+          </div>
+        </div>
+
+        <div class="card hidden" id="gameRevealCard"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- TAB 03: HELD-OUT OOF WEAKNESS EXPLORER -->
+<section id="tab-weaknesses" class="hidden">
+  <div class="container">
+    <div class="section-label">
+      <span class="diamond" style="background: var(--Fe);"></span>
+      <span class="mono">02 / Held-Out 5-Fold OOF Error &amp; Weakness Inspector</span>
+    </div>
+    <p style="font-size:14px; color:#525252; margin-bottom:16px; max-width:760px;">
+      Real out-of-fold misses on held-out PDB profiles (250w <code>clean_crop</code>, Ensemble = 50% Qwen3-LoRA + 30% GTE-FT + 20% TF-IDF). Inspecting these shows <em>why</em> the model still misses certain people.
+    </p>
+    <div class="model-switch" id="weakFilter">
+      <button class="ms-btn active" onclick="renderWeakList('worst_big5', this)">Worst Big Five Errors</button>
+      <button class="ms-btn" onclick="renderWeakList('worst_mbti', this)">Worst MBTI Misses (3–4 Wrong Letters)</button>
+      <button class="ms-btn" onclick="renderWeakList('worst_non_en', this)">Non-English Failures</button>
+      <button class="ms-btn" onclick="renderWeakList('biggest_wins', this)">Biggest Gains vs Old Prod</button>
+    </div>
+    <div class="miss-grid" id="weakGrid"><div class="mono" style="color:var(--muted);">Loading held-out errors...</div></div>
+  </div>
+</section>
+
+<!-- TAB 03: LIVE CRAWL TELEMETRY -->
+<section id="tab-crawl" class="hidden">
+  <div class="container">
+    <div class="section-label">
+      <span class="diamond" style="background: var(--Fi);"></span>
+      <span class="mono">03 / Live PDB top3 Crawl Telemetry</span>
+    </div>
+    <div class="btn-row" style="margin-bottom:18px;">
+      <button class="btn-outline" onclick="loadCrawl()">Refresh Live Stats</button>
+    </div>
+    <div id="crawlBox" class="card">Loading DuckDB crawl stats...</div>
+  </div>
+</section>
+
+<script>
+const FUNC_COLORS = { Se:'#B4F6FF', Si:'#FFF8B4', Ne:'#FFC7F8', Ni:'#DEB4FF', Te:'#B4C4FF', Ti:'#FBC497', Fe:'#FFB4B4', Fi:'#DDFF9C' };
+const STACKS = {
+  ESTJ:['Te','Si','Ne','Fi'], ENTJ:['Te','Ni','Se','Fi'], ISTJ:['Si','Te','Fi','Ne'], ISFJ:['Si','Fe','Ti','Ne'],
+  ESTP:['Se','Ti','Fe','Ni'], ESFP:['Se','Fi','Te','Ni'], INTJ:['Ni','Te','Fi','Se'], INFJ:['Ni','Fe','Ti','Se'],
+  ENTP:['Ne','Ti','Fe','Si'], ENFP:['Ne','Fi','Te','Si'], ISTP:['Ti','Se','Ni','Fe'], INTP:['Ti','Ne','Si','Fe'],
+  ESFJ:['Fe','Si','Ne','Ti'], ENFJ:['Fe','Ni','Se','Ti'], ISFP:['Fi','Se','Ni','Te'], INFP:['Fi','Ne','Si','Te'],
+};
+const FUNC_DESC = {
+  Ni:'Introverted Intuition (Ni) synthesizes deep impressions into convergent patterns, causes, and long-range trajectories.',
+  Ne:'Extraverted Intuition (Ne) diverges across associations, analogies, and novel possibilities rapidly.',
+  Si:'Introverted Sensing (Si) anchors in autobiographical memory, routines, physical precision, and lived precedent.',
+  Se:'Extraverted Sensing (Se) engages immediate sensory reality, kinetic momentum, and direct present action.',
+  Ti:'Introverted Thinking (Ti) builds airtight internal logical models, questioning assumptions for structural consistency.',
+  Te:'Extraverted Thinking (Te) organizes external systems, measurable outcomes, schedules, and objective efficiency.',
+  Fi:'Introverted Feeling (Fi) evaluates alignment with deeply held personal authenticity, ethics, and inner resonance.',
+  Fe:'Extraverted Feeling (Fe) attunes to interpersonal harmony, shared social norms, and collective emotional states.',
+};
+const DOMAIN_META = {
+  O:{name:'Openness', color:'#DEB4FF'}, C:{name:'Conscientiousness', color:'#B4C4FF'},
+  E:{name:'Extraversion', color:'#FBC497'}, A:{name:'Agreeableness', color:'#DDFF9C'}, N:{name:'Neuroticism', color:'#FFB4B4'}
+};
+const PRESETS = {
+  stream: `Honestly I spend way too much time inside my own head trying to map out why people act the way they do. Whenever a friend vents to me I immediately start building a mental model of the root cause instead of just saying "that sucks", which I know can make me come across cold even when I genuinely care. I hate rigid daily schedules and usually procrastinate until the pressure forces a burst of hyperfocus at 2 AM, yet once I lock into an abstract problem I can obsess over it for twelve hours straight without noticing I forgot to eat. Big loud parties drain me in twenty minutes, though I love intense one-on-one debates that last until sunrise.`,
+  short: `I love hanging out with everyone, making impulsive road trip plans, and keeping the vibe loud and fun all weekend!`,
+  sarcastic: `Oh yeah, I'm totally a beacon of calm emotional stability and spotless organization — my desk only has six half-empty coffee mugs and three overdue deadlines because I'm obviously a master strategist. Definitely love small talk at networking mixers too, nothing brings me joy quite like explaining my job title forty times to strangers.`,
+  spanish: `Sinceramente suelo analizar demasiado todo lo que siento y lo que dicen los demás. Prefiero conversaciones profundas con una o dos personas de confianza antes que fiestas enormes donde termino agotado. Me cuesta mantener rutinas estrictas, pero cuando encuentro un tema artístico o filosófico que me apasiona puedo pasar horas investigando y escribiendo mis propias ideas.`,
+  academic: `The empirical literature on institutional governance demonstrates that decentralized equilibria outperform hierarchical mandates when information asymmetries persist across regional nodes. Consequently, longitudinal panel analyses indicate a statistically robust attenuation in transaction costs following regulatory standardization across heterogeneous jurisdictions.`,
+  jargon: `As an INTP 5w4 sx/sp LII-Ne I think my Ti-Ne loop makes me overanalyze everything while my Fe inferior makes social situations awkward, though sometimes I wonder if I'm actually an ENTP 7w6 or Fi dom.`,
+};
+
+let lastAssess = null;
+let activeModelKey = 'ensemble';
+let calMode = 'genpop';
+let weakData = null;
+
+function setCalMode(mode, btn) {
+  calMode = mode;
+  document.querySelectorAll('#calSwitch .ms-btn').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  if (lastAssess) renderAssess();
+}
+
+function switchTab(id, btn) {
+  ['lab','arena','weaknesses','crawl'].forEach(t => document.getElementById('tab-'+t).classList.toggle('hidden', t !== id));
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  if (id === 'arena' && !gameState.current) loadNextGame();
+  if (id === 'weaknesses' && !weakData) loadWeaknesses();
+  if (id === 'crawl') loadCrawl();
+}
+
+function loadPreset(k) {
+  const el = document.getElementById('inputText');
+  el.value = PRESETS[k];
+  updateWordCount();
+  runAssess();
+}
+
+function updateWordCount() {
+  const txt = document.getElementById('inputText').value.trim();
+  const n = txt ? txt.split(/\s+/).length : 0;
+  document.getElementById('wordCounter').textContent = `${n} words`;
+}
+document.getElementById('inputText').addEventListener('input', updateWordCount);
+
+async function pollStatus() {
+  try {
+    const r = await fetch('/api/status');
+    const st = await r.json();
+    const pills = [
+      ['Qwen3.5-4B INT8', st.loaded['qwen35_4b_int8'], st.available_on_disk['qwen35_4b_int8']],
+      ['GTE-Distilled', st.loaded['gte_distilled'], st.available_on_disk['gte_distilled']],
+      ['TF-IDF', st.loaded['clean_tfidf'], st.available_on_disk['clean_tfidf']],
+      ['Naranjo v4', st.loaded['naranjo_v4'], st.available_on_disk['naranjo_v4']],
+    ];
+    document.getElementById('statusPills').innerHTML = pills.map(([label, live, disk]) =>
+      `<span class="status-pill mono"><span class="dot ${live ? 'live' : 'wait'}"></span>${label}${live ? '' : (disk ? ' (queued)' : ' (training)')}</span>`
+    ).join('');
+  } catch {}
+}
+pollStatus();
+setInterval(pollStatus, 8000);
+
+async function runAssess() {
+  const text = document.getElementById('inputText').value.trim();
+  if (!text) return;
+  const btn = document.getElementById('assessBtn');
+  btn.disabled = true; btn.textContent = 'Running...';
+  try {
+    const r = await fetch('/api/assess', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text}) });
+    const data = await r.json();
+    if (data.error) {
+      document.getElementById('inputWarnings').innerHTML = `<div class="warn-box">${data.error}</div>`;
+      return;
+    }
+    lastAssess = data;
+    if (!data.models[activeModelKey]) activeModelKey = 'ensemble';
+    renderAssess();
+  } finally {
+    btn.disabled = false; btn.textContent = 'Assess Specimen →';
+  }
+}
+
+function renderAssess() {
+  const d = lastAssess;
+  document.getElementById('emptyState').classList.add('hidden');
+  document.getElementById('resultsWrap').classList.remove('hidden');
+  document.getElementById('latencyBadge').textContent = `${d.latency_ms} ms · ${d.chunks} chunk${d.chunks>1?'s':''}`;
+  document.getElementById('ensLabel').textContent = d.ensemble_label;
+
+  // Diagnostics & Warnings
+  const diag = d.diagnostics;
+  const warns = [];
+  if (diag.word_count < 60) warns.push(`Short text (${diag.word_count}w) — confidence drops sharply under 100 words.`);
+  if (diag.first_person_ratio < 0.015 && diag.word_count >= 25) warns.push(`Low first-person ratio (${(diag.first_person_ratio*100).toFixed(1)}%) — looks third-person/impersonal, outside PDB self-description domain.`);
+  if (diag.non_english) warns.push(`Non-English detected — Qwen3.5-4B INT8 handles multilingual text much better than GTE-Distilled or TF-IDF.`);
+  if (diag.removed_tokens.length) warns.push(`Scrubbed ${diag.removed_tokens.length} typology/jargon token(s) before scoring so predictions rely on prose, not self-labels.`);
+  document.getElementById('inputWarnings').innerHTML = warns.length ? `<div class="warn-box">${warns.join('<br>')}</div>` : '';
+
+  document.getElementById('scrubCard').style.display = 'block';
+  document.getElementById('scrubStats').innerHTML = `
+    <span class="pill mono">Clean: ${diag.word_count}w</span>
+    <span class="pill mono">1st-Person: ${(diag.first_person_ratio*100).toFixed(1)}%</span>
+    <span class="pill mono ${diag.non_english?'tag-lav':''}">Lang: ${diag.non_english?'Non-EN':'EN'}</span>
+    <span class="pill mono">URLs stripped: ${diag.removed_urls}</span>
+  `;
+  document.getElementById('scrubRemoved').innerHTML = diag.removed_tokens.length
+    ? `<strong>Removed typology leaks:</strong> ` + diag.removed_tokens.map(t => `<span class="pill tag-red mono" style="margin:2px;">${t}</span>`).join(' ')
+    : `<span style="color:var(--muted);">No typology jargon detected in input.</span>`;
+  document.getElementById('scrubPreview').textContent = diag.cleaned;
+
+  // Model switch tabs
+  const labels = {
+    ensemble: 'v2.1 Ensemble',
+    qwen35_4b_int8: 'Qwen3.5-4B INT8',
+    gte_distilled: 'GTE-Distilled (Diag)',
+    'qwen3_1.7b_lora': 'Qwen3-1.7B LoRA',
+    gte_ft: 'GTE-FT',
+    clean_tfidf: 'Clean TF-IDF v2',
+  };
+  document.getElementById('modelSwitch').innerHTML = Object.keys(d.models).map(k =>
+    `<button class="ms-btn ${k===activeModelKey?'active':''}" onclick="activeModelKey='${k}';renderAssess();">${labels[k]||k}</button>`
+  ).join('');
+
+  const m = d.models[activeModelKey];
+  const stack = STACKS[m.mbti_type] || ['Ni','Te','Fi','Se'];
+  const accent = FUNC_COLORS[stack[0]];
+
+  document.getElementById('resType').textContent = m.mbti_type;
+  document.getElementById('resTypeLine').style.background = accent;
+  document.getElementById('resBadges').innerHTML = `
+    <span class="pill" style="background:${accent};">${stack.join(' · ')}</span>
+    <span class="pill">${m.ennea_top}</span>
+    ${m.letter_type !== m.mbti_type ? `<span class="pill tag-red">Letters say ${m.letter_type}</span>` : ''}
+  `;
+
+  document.getElementById('resDichs').innerHTML = m.dichotomies.map(x => `
+    <div>
+      <div class="dich-head">
+        <span><span style="background:${x.winner===x.left?accent:'transparent'};padding:1px 5px;border-radius:4px;">${x.left}</span> – <span style="background:${x.winner===x.right?accent:'transparent'};padding:1px 5px;border-radius:4px;">${x.right}</span></span>
+        <span class="mono" style="color:var(--muted);">${x.winner} · ${(Math.max(x.p_left,1-x.p_left)*100).toFixed(1)}% · ${x.clarity} (CI ${x.ci})</span>
+      </div>
+      <div class="dich-track"><div class="dich-fill" style="width:${Math.min(100, (x.ci/60)*100)}%; background:${accent}; border-right:2px solid #000;"></div></div>
+    </div>
+  `).join('');
+
+  // Disagreement Radar
+  const dis = d.disagreement || {};
+  if (dis.mbti_types && Object.keys(dis.mbti_types).length >= 2) {
+    const typePills = Object.entries(dis.mbti_types).map(([k,t]) => `<span class="pill mono">${labels[k]||k}: <strong>${t}</strong></span>`).join(' ');
+    const maxB5 = Math.max(...Object.values(dis.big5_spread));
+    const maxM4 = Math.max(...Object.values(dis.mbti_spread));
+    document.getElementById('disagreeBox').innerHTML = `
+      <div class="card-soft" style="padding:12px 14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+          <span class="mono" style="font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.15em;">Cross-Model Agreement Radar</span>
+          <span class="mono" style="font-size:11px; color:${maxM4>0.25||maxB5>12?'#dc2626':'#059669'}; font-weight:700;">
+            Max MBTI spread: ${(maxM4*100).toFixed(0)}% · Max Big5 spread: ${maxB5.toFixed(1)} pts
+          </span>
+        </div>
+        <div class="badge-row">${typePills}</div>
+      </div>`;
+  } else {
+    document.getElementById('disagreeBox').innerHTML = '';
+  }
+
+  // Cognitive Crystals
+  const roles = ['Dominant','Auxiliary','Tertiary','Inferior'];
+  document.getElementById('crystalRow').innerHTML = stack.map((fn, idx) => `
+    <div class="crystal-tile" onclick="showCrystal('${fn}','${roles[idx]}',this)">
+      <div class="crystal-gem" style="background:${FUNC_COLORS[fn]};"><span>${fn}</span></div>
+      <div class="crystal-role">${roles[idx]}</div>
+    </div>
+  `).join('');
+  document.getElementById('crystalDesc').classList.add('hidden');
+
+  // Big Five Bars (supports Gen-Pop de-biased, Male/Female norms, or PDB Raw)
+  const pctField = calMode === 'pdb' ? 'pct_pdb' : (calMode === 'male' ? 'pct_male' : (calMode === 'female' ? 'pct_female' : 'pct'));
+  document.getElementById('big5Bars').innerHTML = ['O','C','E','A','N'].map(k => {
+    const v = m.big5[k];
+    const p = v[pctField] !== undefined ? v[pctField] : v.pct;
+    const meta = DOMAIN_META[k];
+    return `
+      <div class="bar-item">
+        <div class="bar-item-head"><span>${k} · ${meta.name}</span><span class="mono">${Math.round(p)}%</span></div>
+        <div class="bar-track"><div class="bar-fill" style="width:${p}%; background:${meta.color}; border-right:2px solid #000;"></div></div>
+      </div>`;
+  }).join('');
+
+  // Top-5 MBTI + Enneagram
+  document.getElementById('mbtiTop5').innerHTML = m.mbti_top5.map((x, idx) => `
+    <div class="bar-item" style="margin-bottom:5px;">
+      <div class="bar-item-head"><span>#${idx+1} ${x.type}</span><span class="mono">${(x.prob*100).toFixed(1)}%</span></div>
+      <div class="bar-track" style="height:6px;"><div class="bar-fill" style="width:${Math.min(100,x.prob*100)}%; background:${idx===0?'#000':'#a3a3a3'};"></div></div>
+    </div>
+  `).join('');
+
+  document.getElementById('enneaBars').innerHTML = m.enneagram.slice(0, 5).map((x, idx) => `
+    <div class="bar-item" style="margin-bottom:5px;">
+      <div class="bar-item-head"><span>${x.code || ('Type ' + x.core)} · ${x.name} <span style="color:var(--muted);font-weight:400;font-size:10.5px;">${x.alt_code ? '(alt ' + x.alt_code + ')' : ''}</span></span><span class="mono">${(x.prob*100).toFixed(1)}%</span></div>
+      <div class="bar-track" style="height:6px;"><div class="bar-fill" style="width:${Math.min(100,x.prob*100)}%; background:${idx===0?accent:'#d4d4d4'};"></div></div>
+    </div>
+  `).join('');
+
+  if (m.naranjo_subtypes && m.naranjo_subtypes.top) {
+    const ns = m.naranjo_subtypes;
+    document.getElementById('naranjoBox').innerHTML = `
+      <div class="card-soft" style="padding:9px 11px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:5px;">
+          <span class="mono" style="font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:0.12em;">Naranjo v4 Top-3 Subtypes (from Big5)</span>
+          ${ns.off_map ? `<span class="pill tag-red mono" style="font-size:9.5px;padding:1px 6px;">OFF-MAP d=${ns.dist}</span>` : `<span class="mono" style="font-size:9.5px;color:var(--muted);">d=${ns.dist}/${ns.d95}</span>`}
+        </div>
+        <div class="badge-row" style="margin-top:0;">
+          ${ns.top.slice(0,3).map((x,i) => `<span class="pill mono" style="${i===0?'background:#000;color:#fff;':''}">${x.code} ${(x.prob*100).toFixed(1)}%</span>`).join('')}
+        </div>
+      </div>`;
+  } else {
+    document.getElementById('naranjoBox').innerHTML = '';
+  }
+
+  // 30 Facets
+  const fPctField = calMode === 'pdb' ? 'pct_pdb' : 'pct';
+  if (m.facets && m.facets.length) {
+    document.getElementById('facetsCard').classList.remove('hidden');
+    document.getElementById('facetGrid').innerHTML = ['O','C','E','A','N'].map(dom => {
+      const rows = m.facets.filter(f => f.domain === dom);
+      return `<div class="facet-col">
+        <h5 style="border-color:#000;"><span style="background:${DOMAIN_META[dom].color};padding:1px 5px;border-radius:3px;">${dom}</span> ${DOMAIN_META[dom].name}</h5>
+        ${rows.map(f => `<div class="facet-row"><span>${f.name}</span><span class="mono" style="font-weight:700;">${Math.round(f[fPctField] !== undefined ? f[fPctField] : f.pct)}%</span></div>`).join('')}
+      </div>`;
+    }).join('');
+  } else {
+    document.getElementById('facetsCard').classList.add('hidden');
+  }
+}
+
+function showCrystal(fn, role, el) {
+  document.querySelectorAll('.crystal-tile').forEach(x => x.classList.remove('active'));
+  el.classList.add('active');
+  const box = document.getElementById('crystalDesc');
+  box.classList.remove('hidden');
+  box.style.borderColor = '#000';
+  box.style.background = FUNC_COLORS[fn] + '33';
+  box.innerHTML = `<strong>${role} · ${fn}:</strong> ${FUNC_DESC[fn]}`;
+}
+
+async function runStress() {
+  const text = document.getElementById('inputText').value.trim();
+  if (!text) return;
+  const btn = document.getElementById('stressBtn');
+  btn.disabled = true; btn.textContent = 'Probing...';
+  try {
+    const r = await fetch('/api/stress', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text}) });
+    const d = await r.json();
+    const card = document.getElementById('stressCard');
+    card.style.display = 'block';
+    if (d.error) {
+      document.getElementById('stressList').innerHTML = `<div class="warn-box">${d.error}</div>`;
+      return;
+    }
+    document.getElementById('stressHeader').textContent = `Leave-One-Sentence-Out Sensitivity (${d.model_used})`;
+    const sorted = [...d.sentences].sort((a,b) => b.impact - a.impact);
+    const maxImp = Math.max(...sorted.map(x => x.impact), 0.01);
+    document.getElementById('stressList').innerHTML = sorted.map(s => {
+      const pct = Math.min(100, (s.impact / maxImp) * 100);
+      const col = pct > 70 ? '#FFB4B4' : (pct > 40 ? '#FFF8B4' : '#B4F6FF');
+      return `<div class="sent-card" style="border-left-color:${pct>70?'#000':'#a3a3a3'}; background:${col}28;">
+        <div style="font-size:13px; line-height:1.45;">"${s.text}"</div>
+        <div class="sent-meta mono">
+          <span class="pill" style="background:${col};">Impact ${s.impact.toFixed(3)}</span>
+          <span class="pill">${s.top_big5_driver}</span>
+          <span class="pill">MBTI ${s.top_mbti_driver}</span>
+        </div>
+      </div>`;
+    }).join('');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Find Weak Sentences';
+  }
+}
+
+async function loadWeaknesses() {
+  const r = await fetch('/api/weaknesses');
+  weakData = await r.json();
+  renderWeakList('worst_big5', document.querySelector('#weakFilter .ms-btn'));
+}
+
+function renderWeakList(key, btn) {
+  if (btn) {
+    document.querySelectorAll('#weakFilter .ms-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+  }
+  const rows = (weakData && weakData[key]) || [];
+  document.getElementById('weakGrid').innerHTML = rows.map(x => `
+    <div class="miss-card">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+        <span class="mono" style="font-weight:900; font-size:12px;">Profile #${x.id} · ${x.words}w ${x.non_en?'· NON-EN':''}</span>
+        <div class="badge-row" style="margin:0;">
+          <span class="pill ${x.b5_mae>14?'tag-red':'tag-green'} mono">Big5 MAE ${x.b5_mae ?? '-'} (Prod ${x.prod_b5_mae ?? '-'})</span>
+          <span class="pill ${x.mbti_wrong>=3?'tag-red':'tag-blue'} mono">MBTI ${x.pred_mbti} vs ${x.true_mbti||'?'}</span>
+        </div>
+      </div>
+      <div class="miss-excerpt">${x.excerpt.replace(/</g,'&lt;')}...</div>
+      <div class="mono" style="font-size:11px; color:var(--muted);">
+        OCEAN True: [${(x.true_b5||[]).join(', ')}] · Pred: [${(x.pred_b5||[]).join(', ')}] · Ennea: ${x.pred_ennea} vs ${x.true_ennea||'?'}
+      </div>
+    </div>
+  `).join('') || '<div class="mono">No items.</div>';
+}
+
+async function loadCrawl() {
+  const r = await fetch('/api/crawl');
+  const d = await r.json();
+  const box = document.getElementById('crawlBox');
+  if (d.busy) { box.innerHTML = `<div class="warn-box">${d.note}</div>`; return; }
+  box.innerHTML = `
+    <div class="badge-row" style="margin-bottom:14px;">
+      <span class="pill tag-green mono">Segments: ${d.segments.profiles} profiles · ${(d.segments.words/1e6).toFixed(2)}M words</span>
+      <span class="pill tag-blue mono">User Posts: ${d.user_posts.profiles} profiles · ${d.user_posts.posts} posts · ${(d.user_posts.words/1e6).toFixed(2)}M words</span>
+      <span class="pill tag-lav mono">BigFive-Test Links: ${d.bigfive_links.available}/${d.bigfive_links.found}</span>
+    </div>
+    <table style="width:100%; border-collapse:collapse; font-size:13px;" class="mono">
+      <thead><tr style="border-bottom:2px solid #000; text-align:left;">
+        <th style="padding:8px;">Sample</th><th style="padding:8px;">Queued</th><th style="padding:8px;">Complete</th><th style="padding:8px;">Skipped/Unavail</th>
+      </tr></thead>
+      <tbody>
+        ${d.samples.map(s => `<tr style="border-bottom:1px solid #e5e5e5;">
+          <td style="padding:8px; font-weight:700;">${s.sample}</td>
+          <td style="padding:8px;">${s.queued}</td>
+          <td style="padding:8px; color:#059669; font-weight:700;">${s.complete}</td>
+          <td style="padding:8px; color:#737373;">${s.skipped}</td>
+        </tr>`).join('')}
+      </tbody>
+    </table>`;
+}
+
+// =========================================================================
+// TAB 02: BEAT THE AI — MBTI TYPING ARENA
+// =========================================================================
+const ARENA_TYPES = [
+  'INTJ','INTP','ENTJ','ENTP',
+  'INFJ','INFP','ENFJ','ENFP',
+  'ISTJ','ISFJ','ESTJ','ESFJ',
+  'ISTP','ISFP','ESTP','ESFP',
+];
+const gameState = {
+  mode: 'full', filter: 'en', seen: [], current: null, selected: null, revealed: false,
+  rounds: 0, userExact: 0, aiExact: 0, userLetters: 0, aiLetters: 0, streak: 0,
+};
+
+function renderMbtiPicker() {
+  const el = document.getElementById('mbtiPicker');
+  if (!el) return;
+  el.innerHTML = ARENA_TYPES.map(t => {
+    const col = FUNC_COLORS[(STACKS[t] || ['Ni'])[0]];
+    const sel = gameState.selected === t ? 'selected' : '';
+    return `<button class="mbti-pick-btn mono ${sel}" style="background:${col}44;" onclick="pickArenaType('${t}')">${t}</button>`;
+  }).join('');
+}
+
+function pickArenaType(t) {
+  if (gameState.revealed) return;
+  gameState.selected = t;
+  renderMbtiPicker();
+  const btn = document.getElementById('gameLockBtn');
+  btn.disabled = false;
+  btn.textContent = `Lock In ${t} →`;
+}
+
+function setGameOpt(key, val, btn) {
+  gameState[key] = val;
+  const group = key === 'mode' ? ['gmFull','gmCrop'] : ['gfEn','gfHard','gfAll'];
+  group.forEach(id => document.getElementById(id).classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  loadNextGame();
+}
+
+function updateScoreboard() {
+  document.getElementById('gRounds').textContent = gameState.rounds;
+  document.getElementById('gExact').textContent = `${gameState.userExact} vs ${gameState.aiExact}`;
+  if (gameState.rounds > 0) {
+    const uPct = Math.round((gameState.userLetters / (gameState.rounds * 4)) * 100);
+    const aPct = Math.round((gameState.aiLetters / (gameState.rounds * 4)) * 100);
+    document.getElementById('gLetters').textContent = `${uPct}% vs ${aPct}%`;
+  }
+  document.getElementById('gStreak').textContent = `${gameState.streak} 🔥`;
+}
+
+async function loadNextGame() {
+  gameState.selected = null;
+  gameState.revealed = false;
+  document.getElementById('gameRevealCard').classList.add('hidden');
+  document.getElementById('gamePickCard').classList.remove('hidden');
+  const btn = document.getElementById('gameLockBtn');
+  btn.disabled = true; btn.textContent = 'Lock In Guess →';
+  document.getElementById('gameProse').textContent = 'Fetching blind profile...';
+  renderMbtiPicker();
+  const q = `mode=${encodeURIComponent(gameState.mode)}&filter=${encodeURIComponent(gameState.filter)}&seen=${encodeURIComponent(gameState.seen.slice(-80).join(','))}`;
+  const r = await fetch('/api/game/next?' + q);
+  const d = await r.json();
+  if (d.error) {
+    document.getElementById('gameProse').textContent = d.error;
+    return;
+  }
+  gameState.current = d;
+  document.getElementById('gameMeta').textContent = `${d.words}w · ${d.mode === 'crop' ? '250w excerpt' : 'full bio'} · ${d.pool_size} in pool`;
+  document.getElementById('gameProse').textContent = d.text + (d.truncated ? '\n\n[...truncated at 6,000 chars]' : '');
+  document.getElementById('gameProse').scrollTop = 0;
+}
+
+function letterChips(typeStr, hits) {
+  return typeStr.split('').map((ch, i) =>
+    `<span class="lchip mono" style="background:${hits[i] ? '#DDFF9C' : '#FFB4B4'};">${ch}</span>`
+  ).join('');
+}
+
+async function submitGameGuess() {
+  if (!gameState.current || !gameState.selected || gameState.revealed) return;
+  const btn = document.getElementById('gameLockBtn');
+  btn.disabled = true; btn.textContent = 'Revealing...';
+  const r = await fetch('/api/game/reveal', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ id: gameState.current.id, guess: gameState.selected, mode: gameState.mode }),
+  });
+  const d = await r.json();
+  if (d.error) { btn.textContent = d.error; return; }
+  gameState.revealed = true;
+  gameState.seen.push(d.id);
+  gameState.rounds += 1;
+  if (d.score.user_exact) { gameState.userExact += 1; gameState.streak += 1; } else { gameState.streak = 0; }
+  if (d.score.ai_exact) gameState.aiExact += 1;
+  gameState.userLetters += d.score.user_letters;
+  gameState.aiLetters += d.score.ai_letters;
+  updateScoreboard();
+
+  const ai = d.ai;
+  const cr = d.crowd;
+  const sc = d.score;
+  const accent = FUNC_COLORS[(STACKS[ai.mbti_type] || ['Ni'])[0]];
+  const verdict = sc.user_exact && sc.ai_exact ? '🤝 Both You & AI Nailed It!'
+    : sc.user_exact ? '🏆 YOU BEAT THE AI!'
+    : sc.ai_exact ? '🤖 AI Got Exact — You Missed!'
+    : sc.user_letters > sc.ai_letters ? `👍 You Won on Letters (${sc.user_letters}/4 vs AI ${sc.ai_letters}/4)`
+    : sc.user_letters < sc.ai_letters ? `🤖 AI Won on Letters (${sc.ai_letters}/4 vs You ${sc.user_letters}/4)`
+    : `⚖️ Tied (${sc.user_letters}/4 Letters Each)`;
+
+  const pctField = calMode === 'pdb' ? 'pct_pdb' : (calMode === 'male' ? 'pct_male' : (calMode === 'female' ? 'pct_female' : 'pct'));
+  const b5Html = ['O','C','E','A','N'].map(k => {
+    const v = ai.big5[k];
+    const p = v[pctField] !== undefined ? v[pctField] : v.pct;
+    return `<div class="bar-item" style="margin-bottom:6px;">
+      <div class="bar-item-head"><span>${k} · ${DOMAIN_META[k].name}</span><span class="mono">${Math.round(p)}%</span></div>
+      <div class="bar-track" style="height:7px;"><div class="bar-fill" style="width:${p}%; background:${DOMAIN_META[k].color}; border-right:2px solid #000;"></div></div>
+    </div>`;
+  }).join('');
+
+  const enHtml = ai.enneagram.slice(0, 3).map((x, i) => `
+    <div class="bar-item" style="margin-bottom:5px;">
+      <div class="bar-item-head"><span>${x.code} · ${x.name}</span><span class="mono">${(x.prob*100).toFixed(1)}%</span></div>
+      <div class="bar-track" style="height:6px;"><div class="bar-fill" style="width:${Math.min(100,x.prob*100)}%; background:${i===0?accent:'#d4d4d4'};"></div></div>
+    </div>`).join('');
+
+  const narHtml = (ai.naranjo_subtypes && ai.naranjo_subtypes.top) ? `
+    <div class="badge-row" style="margin-top:8px;">
+      <span class="mono" style="font-size:10px;font-weight:700;color:var(--muted);align-self:center;">NARANJO v4:</span>
+      ${ai.naranjo_subtypes.top.slice(0,3).map((x,i) => `<span class="pill mono" style="${i===0?'background:#000;color:#fff;':''}">${x.code} ${(x.prob*100).toFixed(1)}%</span>`).join('')}
+    </div>` : '';
+
+  const rev = document.getElementById('gameRevealCard');
+  document.getElementById('gamePickCard').classList.add('hidden');
+  rev.classList.remove('hidden');
+  rev.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+      <span class="pill" style="background:${sc.user_exact ? '#DDFF9C' : (sc.ai_exact ? '#FFB4B4' : '#FFF8B4')}; font-size:12.5px;">${verdict}</span>
+      <button class="btn-black" style="padding:8px 16px; font-size:12px;" onclick="loadNextGame()">Next Profile →</button>
+    </div>
+
+    <div class="vs-grid">
+      <div class="vs-card">
+        <div class="mono" style="font-size:10px;font-weight:700;color:var(--muted);text-transform:uppercase;">Your Guess</div>
+        <div class="grims" style="font-size:32px; margin:4px 0;">${d.user_guess}</div>
+        <div>${letterChips(d.user_guess, sc.user_letter_hits)}</div>
+        <div class="mono" style="font-size:11px; margin-top:5px; color:var(--muted);">${sc.user_letters}/4 letters</div>
+      </div>
+      <div class="vs-card" style="background:${accent}22;">
+        <div class="mono" style="font-size:10px;font-weight:700;color:var(--muted);text-transform:uppercase;">v2 AI (OOF)</div>
+        <div class="grims" style="font-size:32px; margin:4px 0;">${ai.mbti_type}</div>
+        <div>${letterChips(ai.mbti_type, sc.ai_letter_hits)}</div>
+        <div class="mono" style="font-size:11px; margin-top:5px; color:var(--muted);">Top-3: ${ai.mbti_top5.slice(0,3).map(x=>x.type).join(' / ')}</div>
+      </div>
+      <div class="vs-card">
+        <div class="mono" style="font-size:10px;font-weight:700;color:var(--muted);text-transform:uppercase;">PDB Crowd (${cr.mbti_votes}v)</div>
+        <div class="grims" style="font-size:32px; margin:4px 0;">${cr.mbti}</div>
+        <div class="mono" style="font-size:11px; font-weight:700;">${Math.round(cr.mbti_top3[0].prob*100)}% consensus</div>
+        <div class="mono" style="font-size:10.5px; margin-top:4px; color:var(--muted);">${cr.enneagram ? 'Crowd Ennea: ' + cr.enneagram.code : ''}${d.teacher_mbti ? ' · 14B: ' + d.teacher_mbti : ''}</div>
+      </div>
+    </div>
+
+    <div class="sub-grid" style="margin-top:8px;">
+      <div>
+        <div class="section-label" style="margin-bottom:6px;">
+          <span class="diamond" style="background: var(--Fi);"></span>
+          <span class="mono">AI Big Five (${calMode === 'pdb' ? 'PDB Raw' : 'Gen-Pop'})</span>
+        </div>
+        ${b5Html}
+      </div>
+      <div>
+        <div class="section-label" style="margin-bottom:6px;">
+          <span class="diamond" style="background: var(--Ne);"></span>
+          <span class="mono">AI Enneagram: ${ai.ennea_top}</span>
+        </div>
+        ${enHtml}
+        ${narHtml}
+      </div>
+    </div>
+  `;
+}
+</script>
+</body>
+</html>

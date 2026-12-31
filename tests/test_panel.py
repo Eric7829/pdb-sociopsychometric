@@ -25,7 +25,8 @@ class Many(Client):
 async def build(tmp_path,n=40):
     store=Store(tmp_path/'p.duckdb')
     for i in range(1,n+1): await process_profile(Many(),store,Docs(),i)
-    await assess(store,VaryingLlm(),min_words=1)
+    llm=VaryingLlm(); llm.model=panel.DEFAULT_MODEL
+    await assess(store,llm,min_words=1)
     return store
 
 def fake_embed(views):

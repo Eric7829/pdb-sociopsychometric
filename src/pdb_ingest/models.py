@@ -31,6 +31,8 @@ class ProfileRef:
     profile_num: int
     url: str
     personality_type: str | None = None  # listing consensus label, e.g. 'ESTP 7w8'
+    vote_count: int | None = None        # listing total_vote_counts
+    comment_count: int | None = None     # listing comment_count
 
 @dataclass
 class Profile:
@@ -75,6 +77,26 @@ class Document:
     source_comment_ids: list[str]
     status: str
     text: str | None
+    error: str | None = None
+
+@dataclass
+class UserPost:
+    post_id: str
+    user_id: str | None
+    title: str | None
+    text: str
+    created_at: str | None = None
+    board_name: str | None = None
+    payload: dict | None = None
+
+@dataclass
+class BigFiveResult:
+    result_id: str
+    source_comment_ids: list[str]
+    status: str
+    domains: dict[str,float] | None
+    facets: dict[str,float] | None
+    raw: dict | None = None
     error: str | None = None
 
 @dataclass

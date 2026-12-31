@@ -1,0 +1,893 @@
+"""Vigilante-themed Psychometric Lab: live multi-model inference (Qwen3-1.7B LoRA + GTE-FT + Clean TF-IDF),
+sentence leave-one-out weakness attribution, scrubbing diff, held-out OOF error explorer, and live crawl telemetry.
+
+127.0.0.1 only. Hot-loads newly finished checkpoints from data/stage2/live_models/ without restarting!
+"""
+import os
+os.environ['OMP_NUM_THREADS'] = '4'
+os.environ['OPENBLAS_NUM_THREADS'] = '4'
+os.environ['MKL_NUM_THREADS'] = '4'
+os.environ['TOKENIZERS_PARALLELISM'] = 'false'
+
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mimetypes
+from pathlib import Path
+import pickle
+import re
+import sys
+import threading
+import time
+import unicodedata
+import duckdb
+import numpy as np
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'tools'))
+
+from pdb_ingest import panel
+from pdb_ingest.battery import load_ipip
+from pdb_ingest.encoder_text import EXTRA_JARGON, clean
+from pdb_ingest.quality import is_non_english, normalize_text
+from pdb_ingest.text import JARGON, words
+from finetune_pdb import LLM_PREFIX, LLM_SUFFIX, MultiTaskPsychModel, format_text
+from train_cloud_distill import PsychModelV2, format_text as format_text_v2
+from quant_qwen35 import load_quantized_psych_model
+
+STATIC_DIR = Path(__file__).resolve().parent / 'vigilante_static'
+VIGILANTE_PUBLIC = Path(r'C:\dev\Vigilante-main\public')
+LIVE_DIR = ROOT / 'data/stage2/live_models'
+V2_DIR = ROOT / 'data/stage2/v2_cloud'
+EXP_DIR = ROOT / 'data/stage2/finetune_exp'
+CLEAN_PKL = ROOT / 'data/stage2/clean_pdb_v1.pkl'
+CLEAN_V2_PKL = ROOT / 'data/stage2/clean_pdb_v2.pkl'
+DB_PATH = ROOT / 'data/pdb-top.duckdb'
+CAL_JSON = V2_DIR / 'genpop_calibration.json'
+NARANJO_PKL = ROOT / 'data/stage2/big5_ennea_v4_naranjo_model.pkl'
+
+FACET_NAMES = {
+    'O1': 'Imagination', 'O2': 'Artistic Interests', 'O3': 'Emotionality', 'O4': 'Adventurousness', 'O5': 'Intellect', 'O6': 'Liberalism',
+    'C1': 'Self-Efficacy', 'C2': 'Orderliness', 'C3': 'Dutifulness', 'C4': 'Achievement-Striving', 'C5': 'Self-Discipline', 'C6': 'Cautiousness',
+    'E1': 'Friendliness', 'E2': 'Gregariousness', 'E3': 'Assertiveness', 'E4': 'Activity Level', 'E5': 'Excitement-Seeking', 'E6': 'Cheerfulness',
+    'A1': 'Trust', 'A2': 'Morality', 'A3': 'Altruism', 'A4': 'Cooperation', 'A5': 'Modesty', 'A6': 'Sympathy',
+    'N1': 'Anxiety', 'N2': 'Anger', 'N3': 'Depression', 'N4': 'Self-Consciousness', 'N5': 'Immoderation', 'N6': 'Vulnerability',
+}
+ENNEA_NAMES = {
+    1: 'Reformer', 2: 'Helper', 3: 'Achiever', 4: 'Individualist', 5: 'Investigator',
+    6: 'Loyalist', 7: 'Enthusiast', 8: 'Challenger', 9: 'Peacemaker',
+}
+
+
+def ennea_wing_for_core(probs_9: np.ndarray, core_1based: int) -> dict:
+    """Valid adjacent Enneagram wing (+/-1 circular on 1..9: 1<->9/2, 4<->3/5, 9<->8/1)."""
+    left = 9 if core_1based == 1 else core_1based - 1
+    right = 1 if core_1based == 9 else core_1based + 1
+    pl, pr = float(probs_9[left - 1]), float(probs_9[right - 1])
+    if pl >= pr:
+        wing, alt = left, right
+        share = pl / max(pl + pr, 1e-8)
+    else:
+        wing, alt = right, left
+        share = pr / max(pl + pr, 1e-8)
+    return {'wing': wing, 'code': f'{core_1based}w{wing}', 'alt_code': f'{core_1based}w{alt}', 'wing_share': round(share, 3)}
+URL_RE = re.compile(r'https?://\S+', re.I)
+EXTRA_LEAK_RE = re.compile(r'(?<!\w)(?:[1-8][FTNS][ie]|(?i:core\s*[1-9]|e[1-9](?:w[1-9])?|type\s*[1-9]w[1-9]))(?!\w)')
+SENT_SPLIT_RE = re.compile(r'(?<=[.!?])\s+|\n+')
+
+
+def scrub_with_diff(raw_text: str):
+    """Return cleaned text plus exact removed tokens and diagnostic flags."""
+    nfkc = unicodedata.normalize('NFKC', raw_text or '')
+    urls = URL_RE.findall(nfkc)
+    no_url = URL_RE.sub(' ', nfkc)
+    removed = []
+    for rx in (JARGON, EXTRA_JARGON, EXTRA_LEAK_RE):
+        for m in rx.finditer(no_url):
+            tok = m.group(0).strip()
+            if tok and tok not in removed:
+                removed.append(tok)
+    cleaned = clean(no_url, True)
+    cleaned = EXTRA_LEAK_RE.sub('', cleaned)
+    cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+    fp, rep = panel.style_stats(nfkc)
+    return {
+        'cleaned': cleaned,
+        'word_count': words(cleaned),
+        'raw_word_count': words(nfkc),
+        'removed_tokens': removed[:40],
+        'removed_urls': len(urls),
+        'first_person_ratio': round(fp, 4),
+        'repeat_ratio': round(rep, 4),
+        'non_english': is_non_english(cleaned),
+    }
+
+
+def split_chunks(text: str, words_per_chunk=300, max_chunks=8):
+    ws = text.split()
+    if not ws:
+        return ['']
+    if len(ws) <= int(words_per_chunk * 1.2):
+        return [text]
+    step = int(words_per_chunk * 0.85)
+    out = [' '.join(ws[i:i + words_per_chunk]) for i in range(0, len(ws), step)]
+    return [c for c in out if len(c.split()) >= 20][:max_chunks] or [text]
+
+
+class LiveEngine:
+    """Thread-safe hot-reloading engine hosting Qwen3.5-4B INT8 Distilled + GTE-ModernBERT Distilled + Clean TF-IDF."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.dev = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+        self.tfidf = None
+        self.neural = {}  # name -> {'model', 'tok', 'meta', 'mtime', 'is_v2'}
+        self.oof_cache = None
+        self.game_cache = None
+        self.comp_cache = None
+        self.pct_curves = self._load_pct_curves()
+        self.genpop_cal = json.loads(CAL_JSON.read_text(encoding='utf-8')) if CAL_JSON.exists() else None
+        self.naranjo_art = self._load_naranjo_v4()
+        self.refresh_models()
+
+    def _load_naranjo_v4(self):
+        if not NARANJO_PKL.exists():
+            return None
+        try:
+            import big5_to_ennea_v4_naranjo as v4
+            import __main__
+            __main__.HierarchicalNaranjoLR = v4.HierarchicalNaranjoLR
+            __main__.NaranjoGaussian27 = v4.NaranjoGaussian27
+            art = pickle.loads(NARANJO_PKL.read_bytes())
+            print('[panel] Loaded Naranjo v4 27-subtype model', flush=True)
+            return art
+        except Exception as e:
+            print(f'[panel] Skipping Naranjo v4 ({e})', flush=True)
+            return None
+
+    def _load_pct_curves(self):
+        ipip = load_ipip()
+        norms = ipip.load_norms()['scales']
+        curves = {}
+        for key, s in norms.items():
+            xs = np.arange(s['minimum'], s['maximum'] + 1, dtype=float)
+            ys = np.array([ipip.midrank_percentile(int(r), s['counts'], s['minimum']) for r in xs], dtype=float)
+            curves[key] = (xs, ys)
+        return curves
+
+    def to_pct(self, scale: str, raw_val: float) -> float:
+        xs, ys = self.pct_curves[scale]
+        return round(float(np.interp(float(raw_val), xs, ys)), 1)
+
+    def _calibrate_raw(self, key: str, raw_val: float, sex: str = 'combined') -> float:
+        if not self.genpop_cal:
+            return raw_val
+        tbl = self.genpop_cal['domains'] if key in 'OCEAN' else self.genpop_cal['facets']
+        c = tbl.get(key)
+        if not c:
+            return raw_val
+        z = (float(raw_val) - c['pdb_pred_mu']) / max(c['pdb_pred_sd'], 1e-4)
+        # Gentle 0.85x spread calibration prevents clipping tails while removing PDB mean skew
+        val = c['genpop_mu'] + 0.85 * z * c['genpop_sd']
+        if sex in ('male', 'female') and key in 'OCEAN':
+            d_fm = self.genpop_cal.get('sex_d_f_minus_m', {}).get(key, 0.0)
+            # If user is male (lower pop mean by d/2), same raw score sits HIGHER relative to male peers -> add +d/2 SD!
+            shift = (+0.5 * d_fm if sex == 'male' else -0.5 * d_fm) * c['genpop_sd']
+            val += shift
+        return val
+
+    def _predict_naranjo_27(self, facet_pct_map: dict, dom_pct_map: dict):
+        if not self.naranjo_art:
+            return None
+        try:
+            import big5_to_ennea_v2 as v2
+            import big5_to_ennea_v4_naranjo as v4
+            from scipy.special import softmax
+            art = self.naranjo_art
+            fac_vec = np.array([[facet_pct_map[k] for k in art['facets']]], dtype=float)
+            dom_vec = np.array([[dom_pct_map[k] for k in art['domains']]], dtype=float)
+            X_p = v4.probit(fac_vec)
+            X_ps = np.hstack([X_p, X_p - X_p.mean(axis=1, keepdims=True)])
+            X_f = v2.build_features(fac_vec, dom_vec)
+            p_hf = art['hier_lr_f'].predict_proba(X_f)
+            p_hp = art['hier_lr_p'].predict_proba(X_ps)
+            p_ng = art['naranjo_g27'].predict_proba(X_p)
+            ws = art['weights']
+            p_pdb = softmax(ws[0]*np.log(np.clip(p_hf,1e-6,1)) + ws[1]*np.log(np.clip(p_hp,1e-6,1)) + ws[2]*np.log(np.clip(p_ng,1e-6,1)), axis=1)[0]
+            prior27 = np.clip(art['prior_27'], 1e-5, 1.0)
+            p_flat = p_pdb / (prior27 ** art.get('flat_power', 0.70))
+            p_flat /= p_flat.sum()
+            d = art['naranjo_g27'].dists(X_p)[0]
+            d_min = float(d.min())
+            d95 = float(art['naranjo_g27'].d95)
+            idx = np.argsort(-p_flat)[:5]
+            return {
+                'top': [
+                    {'code': art['subtypes'][int(i)], 'name': v4.THEORY['subtypes'][art['subtypes'][int(i)]]['name'], 'prob': round(float(p_flat[i]), 4)}
+                    for i in idx
+                ],
+                'off_map': bool(d_min > d95),
+                'dist': round(d_min, 2),
+                'd95': round(d95, 2),
+            }
+        except Exception:
+            return None
+
+    def refresh_models(self):
+        with self.lock:
+            tf_p = (V2_DIR / 'clean_tfidf_v2.pkl') if (V2_DIR / 'clean_tfidf_v2.pkl').exists() else (LIVE_DIR / 'clean_tfidf.pkl')
+            if tf_p.exists():
+                tf_mtime = (str(tf_p), tf_p.stat().st_mtime)
+                if self.tfidf is None or getattr(self, '_tfidf_tag', None) != tf_mtime:
+                    self.tfidf = pickle.loads(tf_p.read_bytes())
+                    self._tfidf_tag = tf_mtime
+                    print(f'[panel] Loaded {tf_p.name}', flush=True)
+
+            # 1) Prefer v2 Distilled GTE-ModernBERT (0.6 GB VRAM)
+            gte_v2 = V2_DIR / 'gte_ft_distilled.pt'
+            if gte_v2.exists():
+                mtime = gte_v2.stat().st_mtime
+                if 'gte_distilled' not in self.neural or self.neural['gte_distilled']['mtime'] != mtime:
+                    try:
+                        from transformers import AutoModel, AutoTokenizer
+                        print('[panel] Loading v2 distilled GTE-ModernBERT onto', self.dev, flush=True)
+                        ckpt = torch.load(gte_v2, map_location='cpu', weights_only=False)
+                        meta = ckpt['meta']
+                        tok = AutoTokenizer.from_pretrained(meta['backbone'])
+                        enc = AutoModel.from_pretrained(meta['backbone'], dtype=torch.float32)
+                        model = PsychModelV2(enc, int(meta['hidden_size']), is_causal=False, neftune_alpha=0.0)
+                        model.load_state_dict(ckpt['state_dict'], strict=True)
+                        model.eval().to(self.dev)
+                        self.neural['gte_distilled'] = {'model': model, 'tok': tok, 'mtime': mtime, 'meta': meta, 'is_v2': True, 'is_causal': False}
+                        print('[panel] Ready: gte_distilled', flush=True)
+                    except Exception as e:
+                        print(f'[panel] Deferring gte_distilled ({e})', flush=True)
+
+            # 2) Prefer v2 Distilled Qwen3.5-4B INT8 (5.15 GB VRAM, <0.1% MAE vs BF16!)
+            q_dir = V2_DIR / 'qwen35_4b_distilled'
+            q_int8 = q_dir / 'backbone_int8.safetensors'
+            if q_int8.exists() and (q_dir / 'psych_heads.pt').exists():
+                mtime = q_int8.stat().st_mtime
+                if 'qwen35_4b_int8' not in self.neural or self.neural['qwen35_4b_int8']['mtime'] != mtime:
+                    can_load = True
+                    if self.dev.type == 'cuda':
+                        free_b, _ = torch.cuda.mem_get_info()
+                        if free_b / (1024**3) < 5.3:
+                            print(f'[panel] Deferring qwen35_4b_int8 (free VRAM={free_b/(1024**3):.2f} GB)', flush=True)
+                            can_load = False
+                    if can_load:
+                        try:
+                            print('[panel] Loading v2 distilled Qwen3.5-4B INT8 onto', self.dev, flush=True)
+                            model, tok, meta = load_quantized_psych_model(q_dir, q_int8, mode='int8', device=str(self.dev))
+                            self.neural['qwen35_4b_int8'] = {'model': model, 'tok': tok, 'mtime': mtime, 'meta': meta, 'is_v2': True, 'is_causal': True}
+                            print('[panel] Ready: qwen35_4b_int8', flush=True)
+                        except Exception as e:
+                            print(f'[panel] Deferring qwen35_4b_int8 ({e})', flush=True)
+
+            # Fallback to v1 models only if v2 models aren't present on disk
+            if not q_int8.exists() and not gte_v2.exists():
+                for name in ('gte_ft', 'qwen3_1.7b_lora'):
+                    p = LIVE_DIR / f'{name}.pt'
+                    if not p.exists():
+                        continue
+                    mtime = p.stat().st_mtime
+                    if name in self.neural and self.neural[name]['mtime'] == mtime:
+                        continue
+                    from transformers import AutoTokenizer
+                    ckpt = torch.load(p, map_location='cpu', weights_only=False)
+                    tok = AutoTokenizer.from_pretrained(ckpt['backbone'])
+                    if tok.pad_token is None: tok.pad_token = tok.eos_token
+                    tok.padding_side = 'right'
+                    model = MultiTaskPsychModel(ckpt['backbone'], use_lora=ckpt['lora'], lora_r=ckpt['lora_r'] or 16, pooling=ckpt['pooling'], dropout=0.0)
+                    model.load_state_dict(ckpt['state_dict'], strict=False)
+                    model.eval().to(self.dev)
+                    self.neural[name] = {
+                        'model': model, 'tok': tok, 'mtime': mtime, 'is_v2': False, 'is_causal': bool(ckpt['lora']),
+                        'meta': {k: ckpt[k] for k in ('name', 'backbone', 'lora', 'max_len', 'facet_keys', 'ipip_mu', 'ipip_sd', 'fac_mu', 'fac_sd', 'fm_mu', 'fm_sd')},
+                    }
+
+    def status(self):
+        return {
+            'device': str(self.dev),
+            'version': 'v2-distilled',
+            'loaded': {
+                'qwen35_4b_int8': 'qwen35_4b_int8' in self.neural,
+                'gte_distilled': 'gte_distilled' in self.neural,
+                'clean_tfidf': self.tfidf is not None,
+                'naranjo_v4': self.naranjo_art is not None,
+            },
+            'available_on_disk': {
+                'qwen35_4b_int8': (V2_DIR / 'qwen35_4b_distilled/backbone_int8.safetensors').exists(),
+                'gte_distilled': (V2_DIR / 'gte_ft_distilled.pt').exists(),
+                'clean_tfidf': (V2_DIR / 'clean_tfidf_v2.pkl').exists() or (LIVE_DIR / 'clean_tfidf.pkl').exists(),
+                'naranjo_v4': NARANJO_PKL.exists(),
+            },
+        }
+
+    def _predict_tfidf(self, cleaned_text: str):
+        if self.tfidf is None:
+            return None
+        tf = self.tfidf
+        zb = tf['tf_b'].transform([cleaned_text])
+        zm = tf['tf_m'].transform([cleaned_text])
+        ze = tf['tf_e'].transform([cleaned_text])
+        b5 = np.array([float(m.predict(zb)[0]) for m in tf['m_b5']])
+        m4 = np.array([float(m.predict_proba(zm)[0, 1]) for m in tf['m_m4']])
+        m16 = np.zeros(16)
+        m16[tf['m_m16'].classes_] = tf['m_m16'].predict_proba(zm)[0]
+        m16 = (m16 + 1e-4) / (m16 + 1e-4).sum()
+        en = np.zeros(9)
+        en[tf['m_en'].classes_] = tf['m_en'].predict_proba(ze)[0]
+        return {'big5': b5, 'mbti_letters': m4, 'mbti_16': m16, 'ennea': en}
+
+    @torch.no_grad()
+    def _predict_neural_batch(self, name: str, texts: list[str]):
+        entry = self.neural.get(name)
+        if entry is None:
+            return None
+        model, tok, meta = entry['model'], entry['tok'], entry['meta']
+        is_causal = bool(entry.get('is_causal', meta.get('is_causal', meta.get('lora', False))))
+        fmt = [format_text_v2(t, is_causal) if entry.get('is_v2') else format_text(t, is_causal) for t in texts]
+        out_b5, out_fac, out_sl, out_m4, out_m16, out_fm, out_en = [], [], [], [], [], [], []
+        max_w = max((len(t.split()) for t in texts), default=0)
+        bs = (8 if max_w <= 320 else 4) if is_causal else 16
+        for i in range(0, len(fmt), bs):
+            enc = tok(fmt[i:i + bs], padding=True, truncation=True, max_length=int(meta.get('max_len', 512)), return_tensors='pt').to(self.dev)
+            with torch.amp.autocast('cuda', dtype=torch.bfloat16, enabled=(self.dev.type == 'cuda')):
+                o = model(enc['input_ids'], enc['attention_mask'])
+            out_b5.append(o['ipip'].float().cpu().numpy() * np.array(meta['ipip_sd']) + np.array(meta['ipip_mu']))
+            out_fac.append(o['facets'].float().cpu().numpy() * np.array(meta['fac_sd']) + np.array(meta['fac_mu']))
+            out_sl.append(torch.sigmoid(o['sloan']).float().cpu().numpy())
+            out_m4.append(torch.sigmoid(o['mbti_letters']).float().cpu().numpy())
+            out_m16.append(torch.softmax(o['mbti_16'], dim=-1).float().cpu().numpy())
+            out_fm.append(o['formm'].float().cpu().numpy() * np.array(meta['fm_sd']) + np.array(meta['fm_mu']))
+            out_en.append(torch.softmax(o['ennea'], dim=-1).float().cpu().numpy())
+        return {
+            'big5': np.concatenate(out_b5, 0),
+            'facets': np.concatenate(out_fac, 0),
+            'sloan': np.concatenate(out_sl, 0),
+            'mbti_letters': np.concatenate(out_m4, 0),
+            'mbti_16': np.concatenate(out_m16, 0),
+            'formm': np.concatenate(out_fm, 0),
+            'ennea': np.concatenate(out_en, 0),
+            'facet_keys': meta['facet_keys'],
+        }
+
+    def _format_pred(self, pred: dict, n_words: int):
+        b5 = np.clip(pred['big5'], 24.0, 120.0)
+        m4 = np.clip(pred['mbti_letters'], 1e-4, 1 - 1e-4)
+        m16 = pred['mbti_16']
+        en = pred['ennea']
+        w = float(panel.letter_weight(np, n_words))
+        lt = panel.letters_to_types(np, m4[None, :])[0]
+        p16 = panel.pool(np, lt[None, :], np.clip(m16[None, :], 1e-6, 1.0), w)[0]
+        top_idx = np.argsort(-p16)
+        mbti_type = panel.MBTI[int(top_idx[0])]
+        en_idx = np.argsort(-en)
+        # Dichotomy clarity (Vigilante CI 0-60 style)
+        dichs = []
+        for k, (a, b) in enumerate(panel.LETTERS):
+            p = float(m4[k])
+            pref = a if p >= 0.5 else b
+            conf = abs(p - 0.5) * 2.0  # 0..1
+            ci = round(conf * 60.0, 1)
+            clarity = 'Crystal' if ci >= 52 else ('Defined' if ci >= 32 else ('Variable' if ci >= 12 else 'Diffuse'))
+            dichs.append({'pair': f'{a}-{b}', 'left': a, 'right': b, 'p_left': round(p, 4), 'winner': pref, 'ci': ci, 'clarity': clarity})
+        big5_out = {}
+        dom_pdb_pct = {}
+        for k, d in enumerate('OCEAN'):
+            r_pdb = float(b5[k])
+            p_pdb = self.to_pct(d, r_pdb)
+            dom_pdb_pct[d] = p_pdb
+            r_gp = float(np.clip(self._calibrate_raw(d, r_pdb, 'combined'), 24.0, 120.0))
+            r_m = float(np.clip(self._calibrate_raw(d, r_pdb, 'male'), 24.0, 120.0))
+            r_f = float(np.clip(self._calibrate_raw(d, r_pdb, 'female'), 24.0, 120.0))
+            big5_out[d] = {
+                'raw': round(r_gp, 1),
+                'raw_pdb': round(r_pdb, 2),           # Pre-calibration raw PDB score (24..120)
+                'pct': self.to_pct(d, r_gp),          # General-Pop calibrated default!
+                'pct_pdb': p_pdb,
+                'pct_male': self.to_pct(d, r_m),
+                'pct_female': self.to_pct(d, r_f),
+            }
+        en_list = []
+        for i in en_idx:
+            c1 = int(i + 1)
+            wi = ennea_wing_for_core(en, c1)
+            en_list.append({
+                'core': c1, 'wing': wi['wing'], 'code': wi['code'], 'alt_code': wi['alt_code'],
+                'wing_share': wi['wing_share'], 'name': ENNEA_NAMES[c1], 'prob': round(float(en[i]), 4),
+            })
+        top_en = en_list[0]
+        res = {
+            'mbti_type': mbti_type,
+            'letter_type': ''.join(a if m4[k] >= 0.5 else b for k, (a, b) in enumerate(panel.LETTERS)),
+            'dichotomies': dichs,
+            'mbti_top5': [{'type': panel.MBTI[int(i)], 'prob': round(float(p16[i]), 4)} for i in top_idx[:5]],
+            'mbti_all16': {panel.MBTI[i]: round(float(p16[i]), 4) for i in range(16)},
+            'big5': big5_out,
+            'enneagram': en_list,
+            'ennea_wing': top_en['code'],
+            'ennea_top': f"{top_en['code']} · {top_en['name']}",
+        }
+        if 'facets' in pred and pred['facets'] is not None:
+            fvals = np.clip(pred['facets'], 4.0, 20.0)
+            fac_pdb_pct = {}
+            flist = []
+            for i, fk in enumerate(pred['facet_keys']):
+                rp = float(fvals[i])
+                pp = self.to_pct(fk, rp)
+                fac_pdb_pct[fk] = pp
+                rgp = float(np.clip(self._calibrate_raw(fk, rp, 'combined'), 4.0, 20.0))
+                flist.append({'key': fk, 'domain': fk[0], 'name': FACET_NAMES.get(fk, fk), 'raw': round(rgp, 1), 'pct': self.to_pct(fk, rgp), 'pct_pdb': pp})
+            res['facets'] = flist
+            nar = self._predict_naranjo_27(fac_pdb_pct, dom_pdb_pct)
+            if nar:
+                res['naranjo_subtypes'] = nar
+        if 'sloan' in pred and pred['sloan'] is not None:
+            res['sloan'] = {d: round(float(pred['sloan'][k]), 4) for k, d in enumerate('OCEAN')}
+        if 'formm' in pred and pred['formm'] is not None:
+            res['formm_theta'] = {p: round(float(pred['formm'][k]), 3) for k, p in enumerate(['EI', 'SN', 'TF', 'JP'])}
+        return res
+
+    def assess(self, raw_text: str):
+        self.refresh_models()
+        t0 = time.time()
+        diag = scrub_with_diff(raw_text)
+        cleaned = diag['cleaned']
+        if not cleaned:
+            return {'error': 'Please enter at least a few words of text.'}
+        chunks = split_chunks(cleaned, 300, 8)
+        per_model_raw = {}
+        with self.lock:
+            tf_p = self._predict_tfidf(cleaned)
+            if tf_p is not None:
+                per_model_raw['clean_tfidf'] = tf_p
+            for name in ('gte_distilled', 'qwen35_4b_int8', 'gte_ft', 'qwen3_1.7b_lora'):
+                if name in self.neural:
+                    batch = self._predict_neural_batch(name, chunks)
+                    per_model_raw[name] = {
+                        k: (v.mean(0) if isinstance(v, np.ndarray) else v)
+                        for k, v in batch.items()
+                    }
+        if not per_model_raw:
+            return {'error': 'Models are still loading. Refresh shortly!', 'status': self.status()}
+
+        # Data-validated v2.1 per-task weights (audit_v2_ensemble.py: GTE dropped to 0% weight; kept diagnostic-only)
+        # Big5: 85% Qwen + 15% TF-IDF (Essays AUC 0.6166 p<0.0001, Fold0 FullB5 0.7146); MBTI4: 90/10; MBTI16/Ennea/Facets: 100% Qwen
+        if 'qwen35_4b_int8' in per_model_raw and 'clean_tfidf' in per_model_raw:
+            task_w = {
+                'big5': {'qwen35_4b_int8': 0.85, 'clean_tfidf': 0.15},
+                'mbti_letters': {'qwen35_4b_int8': 0.90, 'clean_tfidf': 0.10},
+                'mbti_16': {'qwen35_4b_int8': 1.0},
+                'ennea': {'qwen35_4b_int8': 1.0},
+            }
+            neural_w = {'qwen35_4b_int8': 1.0}
+            ens_label = 'v2.1 Per-Task Ensemble (Qwen3.5-4B INT8 + TF-IDF · B5 85/15 · MBTI4 90/10 · Types/Ennea 100% Qwen)'
+            weights = {**task_w, 'gte_distilled': 0.0}
+        elif 'qwen35_4b_int8' in per_model_raw:
+            task_w = {k: {'qwen35_4b_int8': 1.0} for k in ('big5', 'mbti_letters', 'mbti_16', 'ennea')}
+            neural_w = {'qwen35_4b_int8': 1.0}
+            ens_label = 'v2.1 Qwen3.5-4B INT8 (100% · GTE diagnostic-only)'
+            weights = {'qwen35_4b_int8': 1.0, 'gte_distilled': 0.0}
+        elif 'gte_distilled' in per_model_raw and 'clean_tfidf' in per_model_raw:
+            w = {'gte_distilled': 0.80, 'clean_tfidf': 0.20}
+            task_w = {k: w for k in ('big5', 'mbti_letters', 'mbti_16', 'ennea')}
+            neural_w = {'gte_distilled': 1.0}
+            ens_label = 'GTE-ModernBERT Distilled + TF-IDF (80/20 · Qwen not loaded)'
+            weights = w
+        elif 'qwen3_1.7b_lora' in per_model_raw and 'gte_ft' in per_model_raw and 'clean_tfidf' in per_model_raw:
+            w = {'qwen3_1.7b_lora': 0.50, 'gte_ft': 0.30, 'clean_tfidf': 0.20}
+            task_w = {k: w for k in ('big5', 'mbti_letters', 'mbti_16', 'ennea')}
+            neural_w = {'qwen3_1.7b_lora': 0.625, 'gte_ft': 0.375}
+            ens_label = 'Phase (b) Ensemble (50% Qwen3-1.7B + 30% GTE-FT + 20% TF-IDF)'
+            weights = w
+        else:
+            only = next(iter(per_model_raw))
+            w = {only: 1.0}
+            task_w = {k: w for k in ('big5', 'mbti_letters', 'mbti_16', 'ennea')}
+            neural_w = {only: 1.0} if only in self.neural else {}
+            ens_label = f'{only}'
+            weights = w
+
+        ens_raw = {}
+        for k in ('big5', 'mbti_letters', 'mbti_16', 'ennea'):
+            ens_raw[k] = sum(w * per_model_raw[m][k] for m, w in task_w[k].items())
+        # Neural-only heads (30 facets, SLOAN, Form M theta)
+        if neural_w:
+            nsum = sum(neural_w.values())
+            for k in ('facets', 'sloan', 'formm'):
+                ens_raw[k] = sum((w / nsum) * per_model_raw[m][k] for m, w in neural_w.items())
+            ens_raw['facet_keys'] = per_model_raw[next(iter(neural_w))]['facet_keys']
+
+        models_out = {'ensemble': self._format_pred(ens_raw, diag['word_count'])}
+        for m, raw in per_model_raw.items():
+            models_out[m] = self._format_pred(raw, diag['word_count'])
+
+        # Disagreement telemetry across available models (great for spotting instability!)
+        disagree = {}
+        if len(per_model_raw) >= 2:
+            b5_stack = np.stack([per_model_raw[m]['big5'] for m in per_model_raw], 0)
+            m4_stack = np.stack([per_model_raw[m]['mbti_letters'] for m in per_model_raw], 0)
+            disagree['big5_spread'] = {d: round(float(b5_stack[:, k].max() - b5_stack[:, k].min()), 3) for k, d in enumerate('OCEAN')}
+            disagree['mbti_spread'] = {p: round(float(m4_stack[:, k].max() - m4_stack[:, k].min()), 3) for k, p in enumerate(['EI', 'SN', 'TF', 'JP'])}
+            disagree['mbti_types'] = {m: models_out[m]['mbti_type'] for m in per_model_raw}
+
+        return {
+            'ensemble_label': ens_label,
+            'weights': weights,
+            'latency_ms': round((time.time() - t0) * 1000, 1),
+            'chunks': len(chunks),
+            'diagnostics': diag,
+            'models': models_out,
+            'disagreement': disagree,
+            'status': self.status(),
+        }
+
+    def stress_test_sentences(self, raw_text: str, model_pref: str | None = None):
+        """Leave-one-sentence-out attribution using deployed v2.1 ensemble (Qwen3.5-4B INT8 + TF-IDF) or requested model."""
+        self.refresh_models()
+        diag = scrub_with_diff(raw_text)
+        cleaned = diag['cleaned']
+        sents = [s.strip() for s in SENT_SPLIT_RE.split(cleaned) if len(s.strip().split()) >= 3]
+        if len(sents) < 2:
+            return {'error': 'Enter at least 2 sentences to run leave-one-sentence-out attribution.'}
+        sents = sents[:18]  # cap at 18 sentences for responsive LOO attribution
+        loo_texts = [' '.join(sents[:i] + sents[i + 1:]) for i in range(len(sents))]
+        all_texts = [' '.join(sents)] + loo_texts
+        pref = (model_pref or '').strip()
+
+        with self.lock:
+            if pref in self.neural:
+                target = pref
+                res = self._predict_neural_batch(target, all_texts)
+                b5_all, m4_all = res['big5'], res['mbti_letters']
+            elif pref == 'clean_tfidf' and self.tfidf is not None:
+                target = 'clean_tfidf'
+                preds = [self._predict_tfidf(t) for t in all_texts]
+                b5_all = np.stack([p['big5'] for p in preds], 0)
+                m4_all = np.stack([p['mbti_letters'] for p in preds], 0)
+            elif pref in ('', 'ensemble') and 'qwen35_4b_int8' in self.neural and self.tfidf is not None:
+                target = 'ensemble (qwen35_4b_int8 + clean_tfidf)'
+                res_q = self._predict_neural_batch('qwen35_4b_int8', all_texts)
+                preds_t = [self._predict_tfidf(t) for t in all_texts]
+                tb5 = np.stack([p['big5'] for p in preds_t], 0)
+                tm4 = np.stack([p['mbti_letters'] for p in preds_t], 0)
+                b5_all = 0.85 * res_q['big5'] + 0.15 * tb5
+                m4_all = 0.90 * res_q['mbti_letters'] + 0.10 * tm4
+            else:
+                target = next((k for k in ('qwen35_4b_int8', 'qwen3_1.7b_lora', 'gte_distilled', 'gte_ft') if k in self.neural), None)
+                if target:
+                    res = self._predict_neural_batch(target, all_texts)
+                    b5_all, m4_all = res['big5'], res['mbti_letters']
+                elif self.tfidf is not None:
+                    target = 'clean_tfidf'
+                    preds = [self._predict_tfidf(t) for t in all_texts]
+                    b5_all = np.stack([p['big5'] for p in preds], 0)
+                    m4_all = np.stack([p['mbti_letters'] for p in preds], 0)
+                else:
+                    return {'error': 'No model loaded yet.'}
+
+        base_b5, base_m4 = b5_all[0], m4_all[0]
+        rows = []
+        for i, s in enumerate(sents):
+            # Positive delta means this sentence PUSHED the score UP
+            db5 = base_b5 - b5_all[i + 1]
+            dm4 = base_m4 - m4_all[i + 1]
+            impact = float(np.abs(db5 / 96.0).mean() + np.abs(dm4).mean())
+            top_b5_k = int(np.argmax(np.abs(db5)))
+            top_m4_k = int(np.argmax(np.abs(dm4)))
+            a, b = panel.LETTERS[top_m4_k]
+            rows.append({
+                'index': i, 'text': s, 'impact': round(impact, 4),
+                'delta_big5': {d: round(float(db5[k]), 2) for k, d in enumerate('OCEAN')},
+                'delta_mbti': {p: round(float(dm4[k]), 3) for k, p in enumerate(['EI', 'SN', 'TF', 'JP'])},
+                'top_big5_driver': f"{'+' if db5[top_b5_k] >= 0 else ''}{db5[top_b5_k]:.1f} {'OCEAN'[top_b5_k]}",
+                'top_mbti_driver': f"→ {a if dm4[top_m4_k] >= 0 else b} ({abs(dm4[top_m4_k])*100:.1f}%)",
+            })
+        return {'model_used': target, 'sentences': rows}
+
+    def get_oof_weaknesses(self):
+        if self.oof_cache is not None:
+            return self.oof_cache
+        if not (CLEAN_PKL.exists() and (EXP_DIR / 'baseline.npz').exists() and (EXP_DIR / 'qwen3_1.7b_lora.npz').exists()):
+            return {'error': 'OOF experiment artifacts not found.'}
+        raw = pickle.loads(CLEAN_PKL.read_bytes())
+        profs = raw['profiles']
+        base = np.load(EXP_DIR / 'baseline.npz')
+        q = np.load(EXP_DIR / 'qwen3_1.7b_lora.npz')
+        g = np.load(EXP_DIR / 'gte_ft.npz')
+        ids = [int(x) for x in base['ids']]
+        has_gte = base['has_gte']
+        comp = json.loads((EXP_DIR / 'comparison.json').read_text(encoding='utf-8')) if (EXP_DIR / 'comparison.json').exists() else {}
+
+        items = []
+        for i, n in enumerate(ids):
+            if not has_gte[i]:
+                continue
+            d = profs[n]
+            # Ensemble clean_crop prediction
+            ens_b5 = 0.5 * q['clean_crop_big5'][i] + 0.3 * g['clean_crop_big5'][i] + 0.2 * base['ctf_clean_crop_big5'][i]
+            prod_b5 = base['prod_orig_crop_big5'][i]
+            ens_m4 = 0.5 * q['clean_crop_mbti_letters'][i] + 0.3 * g['clean_crop_mbti_letters'][i] + 0.2 * base['ctf_clean_crop_mbti_letters'][i]
+            prod_m4 = base['prod_orig_crop_mbti_letters'][i]
+            ens_en = 0.5 * q['clean_crop_ennea'][i] + 0.3 * g['clean_crop_ennea'][i] + 0.2 * base['ctf_clean_crop_ennea'][i]
+
+            b5_mae = float(np.mean(np.abs(ens_b5 - np.array(d['ipip'])))) if d['ipip'] is not None else None
+            prod_b5_mae = float(np.mean(np.abs(prod_b5 - np.array(d['ipip'])))) if d['ipip'] is not None else None
+            pred_mbti = ''.join(a if ens_m4[k] >= 0.5 else b for k, (a, b) in enumerate(panel.LETTERS))
+            prod_mbti = ''.join(a if prod_m4[k] >= 0.5 else b for k, (a, b) in enumerate(panel.LETTERS))
+            mbti_wrong = sum(pred_mbti[k] != d['mbti_modal'][k] for k in range(4)) if d['mbti_modal'] else None
+            pred_ennea = int(np.argmax(ens_en)) + 1
+            true_ennea = int(d['ennea_modal']) + 1 if d['ennea_modal'] is not None else None
+            items.append({
+                'id': n,
+                'non_en': bool(d['is_non_en']),
+                'words': int(d['clean_words']),
+                'excerpt': (d['clean_crop'] or '')[:420],
+                'true_mbti': d['mbti_modal'], 'pred_mbti': pred_mbti, 'prod_mbti': prod_mbti, 'mbti_wrong': mbti_wrong,
+                'true_ennea': true_ennea, 'pred_ennea': pred_ennea, 'ennea_wrong': (true_ennea != pred_ennea) if true_ennea else None,
+                'b5_mae': round(b5_mae, 3) if b5_mae is not None else None,
+                'prod_b5_mae': round(prod_b5_mae, 3) if prod_b5_mae is not None else None,
+                'true_b5': [round(float(x), 2) for x in d['ipip']] if d['ipip'] is not None else None,
+                'pred_b5': [round(float(x), 2) for x in ens_b5],
+            })
+        self.oof_cache = {
+            'total': len(items),
+            'worst_big5': sorted([x for x in items if x['b5_mae'] is not None], key=lambda x: -x['b5_mae'])[:25],
+            'worst_mbti': sorted([x for x in items if x['mbti_wrong'] is not None], key=lambda x: (-x['mbti_wrong'], -(x['b5_mae'] or 0)))[:25],
+            'worst_non_en': sorted([x for x in items if x['non_en'] and x['b5_mae'] is not None], key=lambda x: -x['b5_mae'])[:20],
+            'biggest_wins': sorted([x for x in items if x['b5_mae'] is not None and x['prod_b5_mae'] is not None], key=lambda x: -(x['prod_b5_mae'] - x['b5_mae']))[:20],
+            'comparison': comp,
+        }
+        return self.oof_cache
+
+    def _load_game_cache(self):
+        if self.game_cache is not None:
+            return self.game_cache
+        if not (CLEAN_V2_PKL.exists() and (V2_DIR / 'student_oof.npz').exists() and (V2_DIR / 'gte_oof.npz').exists()):
+            return None
+        d = pickle.loads(CLEAN_V2_PKL.read_bytes())
+        profs, ids = d['profiles'], d['labeled_ids']
+        zs = np.load(V2_DIR / 'student_oof.npz', allow_pickle=True)
+        zg = np.load(V2_DIR / 'gte_oof.npz', allow_pickle=True)
+        zt = np.load(V2_DIR / 'teacher_oof.npz', allow_pickle=True) if (V2_DIR / 'teacher_oof.npz').exists() else None
+        ztf = np.load(V2_DIR / 'clean_tfidf_oof.npz', allow_pickle=True) if (V2_DIR / 'clean_tfidf_oof.npz').exists() else None
+        id_to_idx = {int(n): i for i, n in enumerate(ids)}
+        eligible = [
+            int(n) for n in ids
+            if profs[n].get('mbti_modal') in panel.MBTI
+            and (profs[n].get('clean_words') or 0) >= 120
+            and len((profs[n].get('clean_doc') or '').strip()) >= 400
+        ]
+        self.game_cache = {
+            'profs': profs, 'ids': ids, 'id_to_idx': id_to_idx, 'eligible': eligible,
+            'fkeys': d['facet_keys'], 'zs': zs, 'zg': zg, 'zt': zt, 'ztf': ztf,
+        }
+        return self.game_cache
+
+    def get_game_next(self, mode: str = 'full', flt: str = 'en', seen_csv: str = ''):
+        gc = self._load_game_cache()
+        if not gc:
+            return {'error': 'v2 OOF dataset not found for Typing Arena.'}
+        seen = {int(x) for x in seen_csv.split(',') if x.strip().isdigit()}
+        profs = gc['profs']
+        pool = []
+        for n in gc['eligible']:
+            if n in seen:
+                continue
+            p = profs[n]
+            if flt == 'en' and p.get('is_non_en'):
+                continue
+            if flt == 'hard':
+                if p.get('is_non_en'):
+                    continue
+                # Hard mode: rarer S/J/E types or high crowd entropy
+                if p['mbti_modal'] in ('INFP', 'INTP', 'INFJ', 'ENTP') and (p.get('mbti_entropy') or 0) < 0.9:
+                    continue
+            pool.append(n)
+        if not pool:
+            pool = [n for n in gc['eligible'] if not (flt in ('en', 'hard') and profs[n].get('is_non_en'))]
+        pick = int(np.random.default_rng().choice(pool))
+        p = profs[pick]
+        txt = (p.get('clean_crop') or p.get('clean_doc')) if mode == 'crop' else (p.get('clean_doc') or '')
+        return {
+            'id': pick,
+            'mode': mode,
+            'filter': flt,
+            'text': txt[:6000],
+            'truncated': len(txt) > 6000,
+            'words': int(p.get('clean_crop_words') or words(txt)) if mode == 'crop' else int(p.get('clean_words') or words(txt)),
+            'is_non_en': bool(p.get('is_non_en')),
+            'pool_size': len(pool),
+        }
+
+    def reveal_game(self, profile_id: int, guess: str, mode: str = 'full'):
+        gc = self._load_game_cache()
+        if not gc:
+            return {'error': 'v2 OOF dataset not found.'}
+        idx = gc['id_to_idx'].get(int(profile_id))
+        if idx is None:
+            return {'error': f'Unknown profile id {profile_id}'}
+        p = gc['profs'][int(profile_id)]
+        guess = (guess or '').strip().upper()
+        if guess not in panel.MBTI:
+            return {'error': f'Invalid MBTI guess: {guess}'}
+        view = 'crop' if mode == 'crop' else 'full'
+        zs, zt, ztf = gc['zs'], gc['zt'], gc.get('ztf')
+
+        def _sig(x): return 1.0 / (1.0 + np.exp(-np.clip(x, -30, 30)))
+        def _sm(x):
+            e = np.exp(x - np.max(x))
+            return e / np.clip(e.sum(), 1e-12, None)
+
+        # Leak-free out-of-fold v2.1 Per-Task Ensemble (matching live engine: B5 85/15 Qwen+TF-IDF, M4 90/10, Types/Ennea/Facets 100% Qwen)
+        q_b5 = zs[f'{view}_big5'][idx]
+        q_m4 = _sig(zs[f'{view}_mbti_letters_logits'][idx])
+        ai_raw = {
+            'big5': (0.85 * q_b5 + 0.15 * ztf[f'{view}_big5'][idx]) if ztf is not None else q_b5,
+            'facets': zs[f'{view}_facets'][idx],
+            'facet_keys': gc['fkeys'],
+            'mbti_letters': (0.90 * q_m4 + 0.10 * ztf[f'{view}_mbti_letters'][idx]) if ztf is not None else q_m4,
+            'mbti_16': _sm(zs[f'{view}_mbti_16_logits'][idx]),
+            'ennea': _sm(zs[f'{view}_ennea_logits'][idx]),
+        }
+        n_w = int(p.get('clean_crop_words') or 250) if view == 'crop' else int(p.get('clean_words') or 500)
+        ai_fmt = self._format_pred(ai_raw, n_w)
+
+        teacher_mbti = None
+        if zt is not None:
+            t_m4 = _sig(zt[f'{view}_mbti_letters_logits'][idx])
+            t_m16 = _sm(zt[f'{view}_mbti_16_logits'][idx])
+            lt = panel.letters_to_types(np, t_m4[None, :])[0]
+            tp16 = panel.pool(np, lt[None, :], np.clip(t_m16[None, :], 1e-6, 1.0), float(panel.letter_weight(np, n_w)))[0]
+            teacher_mbti = panel.MBTI[int(np.argmax(tp16))]
+
+        true_mbti = p['mbti_modal']
+        soft16 = np.array(p['mbti_soft16'], dtype=float)
+        top_crowd_idx = np.argsort(-soft16)[:3]
+        crowd_top3 = [{'type': panel.MBTI[int(i)], 'prob': round(float(soft16[i]), 3)} for i in top_crowd_idx]
+        crowd_ennea = None
+        if p.get('ennea_soft9') is not None:
+            es9 = np.array(p['ennea_soft9'], dtype=float)
+            c1 = int(np.argmax(es9)) + 1
+            wi = ennea_wing_for_core(es9, c1)
+            crowd_ennea = {'code': wi['code'], 'core': c1, 'name': ENNEA_NAMES[c1], 'votes': int(p.get('ennea_n') or 0), 'share': round(float(es9[c1 - 1]), 3)}
+
+        user_letters = [guess[k] == true_mbti[k] for k in range(4)]
+        ai_letters = [ai_fmt['mbti_type'][k] == true_mbti[k] for k in range(4)]
+        return {
+            'id': int(profile_id),
+            'mode': view,
+            'user_guess': guess,
+            'crowd': {
+                'mbti': true_mbti,
+                'mbti_votes': int(p.get('mbti_n') or 0),
+                'mbti_top3': crowd_top3,
+                'enneagram': crowd_ennea,
+            },
+            'ai': ai_fmt,
+            'teacher_mbti': teacher_mbti,
+            'score': {
+                'user_exact': bool(guess == true_mbti),
+                'ai_exact': bool(ai_fmt['mbti_type'] == true_mbti),
+                'user_letters': int(sum(user_letters)),
+                'ai_letters': int(sum(ai_letters)),
+                'user_letter_hits': user_letters,
+                'ai_letter_hits': ai_letters,
+                'user_agreed_ai': bool(guess == ai_fmt['mbti_type']),
+            },
+        }
+
+    def get_crawl_telemetry(self):
+        try:
+            c = duckdb.connect(str(DB_PATH), read_only=True)
+            try:
+                samples = c.execute('''
+                    SELECT sample, count(*) AS queued,
+                           sum(CASE WHEN complete THEN 1 ELSE 0 END) AS complete,
+                           sum(CASE WHEN unavailable THEN 1 ELSE 0 END) AS skipped
+                    FROM crawl_queue GROUP BY 1 ORDER BY 1
+                ''').fetchall()
+                posts = c.execute('SELECT count(DISTINCT profile_num), count(*), coalesce(sum(word_count),0) FROM user_posts').fetchone()
+                bf = c.execute("SELECT count(*), sum(CASE WHEN status='AVAILABLE' THEN 1 ELSE 0 END) FROM external_bigfive_results").fetchone()
+                segs = c.execute('SELECT count(DISTINCT profile_num), count(*), coalesce(sum(word_count),0) FROM text_segments').fetchone()
+            finally:
+                c.close()
+            return {
+                'samples': [{'sample': r[0], 'queued': r[1], 'complete': r[2], 'skipped': r[3]} for r in samples],
+                'user_posts': {'profiles': posts[0], 'posts': posts[1], 'words': int(posts[2])},
+                'bigfive_links': {'found': bf[0], 'available': bf[1] or 0},
+                'segments': {'profiles': segs[0], 'segments': segs[1], 'words': int(segs[2])},
+            }
+        except Exception as e:
+            return {'busy': True, 'note': f'DB busy writing crawl batch ({type(e).__name__}); refresh in a moment.'}
+
+
+def make_handler(engine: LiveEngine):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args): pass
+
+        def send_json(self, obj, code=200):
+            data = json.dumps(obj, ensure_ascii=False).encode('utf-8')
+            self.send_response(code)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def send_file(self, path: Path):
+            if not path.exists() or not path.is_file():
+                self.send_error(404); return
+            ct, _ = mimetypes.guess_type(str(path))
+            if path.suffix == '.otf': ct = 'font/otf'
+            elif path.suffix == '.ttf': ct = 'font/ttf'
+            elif path.suffix == '.svg': ct = 'image/svg+xml'
+            data = path.read_bytes()
+            self.send_response(200)
+            self.send_header('Content-Type', ct or 'application/octet-stream')
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store' if path.suffix == '.html' else 'public, max-age=3600')
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            path = self.path.split('?', 1)[0]
+            if path == '/' or path == '/index.html':
+                self.send_file(STATIC_DIR / 'index.html')
+            elif path.startswith('/vassets/'):
+                rel = path[len('/vassets/'):].lstrip('/')
+                target = (VIGILANTE_PUBLIC / rel).resolve()
+                if str(target).startswith(str(VIGILANTE_PUBLIC.resolve())):
+                    self.send_file(target)
+                else:
+                    self.send_error(403)
+            elif path == '/api/status':
+                engine.refresh_models()
+                self.send_json(engine.status())
+            elif path == '/api/weaknesses':
+                self.send_json(engine.get_oof_weaknesses())
+            elif path == '/api/crawl':
+                self.send_json(engine.get_crawl_telemetry())
+            elif path == '/api/game/next':
+                from urllib.parse import parse_qs, urlparse
+                qs = parse_qs(urlparse(self.path).query)
+                self.send_json(engine.get_game_next(
+                    mode=qs.get('mode', ['full'])[0],
+                    flt=qs.get('filter', ['en'])[0],
+                    seen_csv=qs.get('seen', [''])[0],
+                ))
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            path = self.path.split('?', 1)[0]
+            n = int(self.headers.get('Content-Length', '0'))
+            body = json.loads(self.rfile.read(n).decode('utf-8')) if n else {}
+            if path == '/api/assess':
+                self.send_json(engine.assess(body.get('text', '')))
+            elif path == '/api/stress':
+                self.send_json(engine.stress_test_sentences(body.get('text', ''), body.get('model')))
+            elif path == '/api/game/reveal':
+                self.send_json(engine.reveal_game(body.get('id'), body.get('guess', ''), body.get('mode', 'full')))
+            else:
+                self.send_error(404)
+    return Handler
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--port', type=int, default=8788)
+    args = p.parse_args()
+    engine = LiveEngine()
+    server = ThreadingHTTPServer(('127.0.0.1', args.port), make_handler(engine))
+    print(json.dumps({'event': 'panel_ready', 'url': f'http://127.0.0.1:{args.port}', 'status': engine.status()}), flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == '__main__':
+    main()
