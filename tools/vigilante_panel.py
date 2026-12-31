@@ -36,6 +36,7 @@ from pdb_ingest.text import JARGON, words
 from finetune_pdb import LLM_PREFIX, LLM_SUFFIX, MultiTaskPsychModel, format_text
 from train_cloud_distill import PsychModelV2, format_text as format_text_v2
 from quant_qwen35 import load_quantized_psych_model
+from counterfactual_transforms import generate_live_probes
 
 STATIC_DIR = Path(__file__).resolve().parent / 'vigilante_static'
 VIGILANTE_PUBLIC = Path(r'C:\dev\Vigilante-main\public')
@@ -330,8 +331,9 @@ class LiveEngine:
         is_causal = bool(entry.get('is_causal', meta.get('is_causal', meta.get('lora', False))))
         fmt = [format_text_v2(t, is_causal) if entry.get('is_v2') else format_text(t, is_causal) for t in texts]
         out_b5, out_fac, out_sl, out_m4, out_m16, out_fm, out_en = [], [], [], [], [], [], []
+        out_m4_l, out_m16_l, out_en_l = [], [], []
         max_w = max((len(t.split()) for t in texts), default=0)
-        bs = (8 if max_w <= 320 else 4) if is_causal else 16
+        bs = (6 if max_w <= 320 else 4) if is_causal else 16
         for i in range(0, len(fmt), bs):
             enc = tok(fmt[i:i + bs], padding=True, truncation=True, max_length=int(meta.get('max_len', 512)), return_tensors='pt').to(self.dev)
             with torch.amp.autocast('cuda', dtype=torch.bfloat16, enabled=(self.dev.type == 'cuda')):
@@ -339,6 +341,10 @@ class LiveEngine:
             out_b5.append(o['ipip'].float().cpu().numpy() * np.array(meta['ipip_sd']) + np.array(meta['ipip_mu']))
             out_fac.append(o['facets'].float().cpu().numpy() * np.array(meta['fac_sd']) + np.array(meta['fac_mu']))
             out_sl.append(torch.sigmoid(o['sloan']).float().cpu().numpy())
+            m4l = o['mbti_letters'].float().cpu().numpy()
+            m16l = o['mbti_16'].float().cpu().numpy()
+            enl = o['ennea'].float().cpu().numpy()
+            out_m4_l.append(m4l); out_m16_l.append(m16l); out_en_l.append(enl)
             out_m4.append(torch.sigmoid(o['mbti_letters']).float().cpu().numpy())
             out_m16.append(torch.softmax(o['mbti_16'], dim=-1).float().cpu().numpy())
             out_fm.append(o['formm'].float().cpu().numpy() * np.array(meta['fm_sd']) + np.array(meta['fm_mu']))
@@ -348,9 +354,12 @@ class LiveEngine:
             'facets': np.concatenate(out_fac, 0),
             'sloan': np.concatenate(out_sl, 0),
             'mbti_letters': np.concatenate(out_m4, 0),
+            'mbti_letters_logit': np.concatenate(out_m4_l, 0),
             'mbti_16': np.concatenate(out_m16, 0),
+            'mbti_16_logit': np.concatenate(out_m16_l, 0),
             'formm': np.concatenate(out_fm, 0),
             'ennea': np.concatenate(out_en, 0),
+            'ennea_logit': np.concatenate(out_en_l, 0),
             'facet_keys': meta['facet_keys'],
         }
 
@@ -409,8 +418,15 @@ class LiveEngine:
             'big5': big5_out,
             'enneagram': en_list,
             'ennea_wing': top_en['code'],
+            'ennea_wing_share': top_en['wing_share'],
             'ennea_top': f"{top_en['code']} · {top_en['name']}",
         }
+        if pred.get('mbti_letters_logit') is not None:
+            res['logits'] = {
+                'mbti_letters': [round(float(x), 4) for x in pred['mbti_letters_logit']],
+                'mbti_16': [round(float(x), 4) for x in pred['mbti_16_logit']],
+                'ennea': [round(float(x), 4) for x in pred['ennea_logit']],
+            }
         if 'facets' in pred and pred['facets'] is not None:
             fvals = np.clip(pred['facets'], 4.0, 20.0)
             fac_pdb_pct = {}
@@ -431,31 +447,8 @@ class LiveEngine:
             res['formm_theta'] = {p: round(float(pred['formm'][k]), 3) for k, p in enumerate(['EI', 'SN', 'TF', 'JP'])}
         return res
 
-    def assess(self, raw_text: str):
-        self.refresh_models()
-        t0 = time.time()
-        diag = scrub_with_diff(raw_text)
-        cleaned = diag['cleaned']
-        if not cleaned:
-            return {'error': 'Please enter at least a few words of text.'}
-        chunks = split_chunks(cleaned, 300, 8)
-        per_model_raw = {}
-        with self.lock:
-            tf_p = self._predict_tfidf(cleaned)
-            if tf_p is not None:
-                per_model_raw['clean_tfidf'] = tf_p
-            for name in ('gte_distilled', 'qwen35_4b_int8', 'gte_ft', 'qwen3_1.7b_lora'):
-                if name in self.neural:
-                    batch = self._predict_neural_batch(name, chunks)
-                    per_model_raw[name] = {
-                        k: (v.mean(0) if isinstance(v, np.ndarray) else v)
-                        for k, v in batch.items()
-                    }
-        if not per_model_raw:
-            return {'error': 'Models are still loading. Refresh shortly!', 'status': self.status()}
-
-        # Data-validated v2.1 per-task weights (audit_v2_ensemble.py: GTE dropped to 0% weight; kept diagnostic-only)
-        # Big5: 85% Qwen + 15% TF-IDF (Essays AUC 0.6166 p<0.0001, Fold0 FullB5 0.7146); MBTI4: 90/10; MBTI16/Ennea/Facets: 100% Qwen
+    def _assemble_ensemble(self, per_model_raw: dict):
+        """Data-validated v2.1 per-task blend (shared by /api/assess and /api/assess_batch)."""
         if 'qwen35_4b_int8' in per_model_raw and 'clean_tfidf' in per_model_raw:
             task_w = {
                 'big5': {'qwen35_4b_int8': 0.85, 'clean_tfidf': 0.15},
@@ -494,12 +487,40 @@ class LiveEngine:
         ens_raw = {}
         for k in ('big5', 'mbti_letters', 'mbti_16', 'ennea'):
             ens_raw[k] = sum(w * per_model_raw[m][k] for m, w in task_w[k].items())
-        # Neural-only heads (30 facets, SLOAN, Form M theta)
         if neural_w:
             nsum = sum(neural_w.values())
             for k in ('facets', 'sloan', 'formm'):
                 ens_raw[k] = sum((w / nsum) * per_model_raw[m][k] for m, w in neural_w.items())
+            for lk in ('mbti_letters_logit', 'mbti_16_logit', 'ennea_logit'):
+                if all(per_model_raw[m].get(lk) is not None for m in neural_w):
+                    ens_raw[lk] = sum((w / nsum) * per_model_raw[m][lk] for m, w in neural_w.items())
             ens_raw['facet_keys'] = per_model_raw[next(iter(neural_w))]['facet_keys']
+        return ens_raw, weights, ens_label
+
+    def assess(self, raw_text: str):
+        self.refresh_models()
+        t0 = time.time()
+        diag = scrub_with_diff(raw_text)
+        cleaned = diag['cleaned']
+        if not cleaned:
+            return {'error': 'Please enter at least a few words of text.'}
+        chunks = split_chunks(cleaned, 300, 8)
+        per_model_raw = {}
+        with self.lock:
+            tf_p = self._predict_tfidf(cleaned)
+            if tf_p is not None:
+                per_model_raw['clean_tfidf'] = tf_p
+            for name in ('gte_distilled', 'qwen35_4b_int8', 'gte_ft', 'qwen3_1.7b_lora'):
+                if name in self.neural:
+                    batch = self._predict_neural_batch(name, chunks)
+                    per_model_raw[name] = {
+                        k: (v.mean(0) if isinstance(v, np.ndarray) else v)
+                        for k, v in batch.items()
+                    }
+        if not per_model_raw:
+            return {'error': 'Models are still loading. Refresh shortly!', 'status': self.status()}
+
+        ens_raw, weights, ens_label = self._assemble_ensemble(per_model_raw)
 
         models_out = {'ensemble': self._format_pred(ens_raw, diag['word_count'])}
         for m, raw in per_model_raw.items():
@@ -523,6 +544,155 @@ class LiveEngine:
             'models': models_out,
             'disagreement': disagree,
             'status': self.status(),
+        }
+
+    def assess_batch(self, items: list[dict], baseline_id: str | None = None, model_filter: list[str] | None = None):
+        """Loop 1 fast batched counterfactual scoring on shared clean/chunk/aggregate path.
+
+        Scores all items' chunks in a single batched pass per model, returning raw_pdb,
+        calibrated pct, logits, wing confidence, deltas vs baseline, sensitivity bands,
+        and instability flags across nuisance variants.
+        """
+        self.refresh_models()
+        t0 = time.time()
+        if not items:
+            return {'error': 'Provide at least one item to score.'}
+        if len(items) > 24:
+            return {'error': 'Maximum 24 items per /api/assess_batch call.'}
+
+        diags, flat_chunks, spans = [], [], []
+        for idx, it in enumerate(items):
+            d = scrub_with_diff(it.get('text', ''))
+            if not d['cleaned']:
+                return {'error': f"Item '{it.get('id', idx)}' has no scorable text after cleaning."}
+            cs = split_chunks(d['cleaned'], 300, 8)
+            s0 = len(flat_chunks)
+            flat_chunks.extend(cs)
+            spans.append((s0, len(flat_chunks)))
+            diags.append(d)
+
+        want = set(model_filter) if model_filter else None
+        per_model_flat = {}
+        with self.lock:
+            if self.tfidf is not None and (want is None or 'clean_tfidf' in want):
+                per_model_flat['clean_tfidf'] = [self._predict_tfidf(d['cleaned']) for d in diags]
+            for name in ('qwen35_4b_int8', 'gte_distilled', 'qwen3_1.7b_lora', 'gte_ft'):
+                if name in self.neural and (want is None or name in want):
+                    per_model_flat[name] = self._predict_neural_batch(name, flat_chunks)
+
+        if not per_model_flat:
+            return {'error': 'Models are still loading. Refresh shortly!', 'status': self.status()}
+
+        # Re-aggregate each item identically to assess()
+        scored_items = []
+        weights, ens_label = {}, ''
+        for i, it in enumerate(items):
+            s0, s1 = spans[i]
+            per_model_raw = {}
+            for name, data in per_model_flat.items():
+                if name == 'clean_tfidf':
+                    per_model_raw[name] = data[i]
+                else:
+                    per_model_raw[name] = {
+                        k: (v[s0:s1].mean(0) if isinstance(v, np.ndarray) else v)
+                        for k, v in data.items()
+                    }
+            ens_raw, weights, ens_label = self._assemble_ensemble(per_model_raw)
+            models_out = {'ensemble': self._format_pred(ens_raw, diags[i]['word_count'])}
+            for m, raw in per_model_raw.items():
+                models_out[m] = self._format_pred(raw, diags[i]['word_count'])
+            scored_items.append({
+                'id': str(it.get('id', f'item_{i}')),
+                'kind': it.get('kind', 'baseline' if i == 0 else 'nuisance'),
+                'label': it.get('label', str(it.get('id', f'item_{i}'))),
+                'desc': it.get('desc', ''),
+                'pair': it.get('pair'),
+                'pole': it.get('pole'),
+                'word_count': diags[i]['word_count'],
+                'chunks': s1 - s0,
+                'models': models_out,
+            })
+
+        # Compute deltas vs baseline_id (defaults to first item)
+        base_item = next((x for x in scored_items if x['id'] == baseline_id), scored_items[0])
+        model_keys = list(base_item['models'].keys())
+        for x in scored_items:
+            deltas = {}
+            for m in model_keys:
+                bm, xm = base_item['models'][m], x['models'][m]
+                db5_pct = {d: round(xm['big5'][d]['pct'] - bm['big5'][d]['pct'], 1) for d in 'OCEAN'}
+                db5_raw = {d: round(xm['big5'][d]['raw_pdb'] - bm['big5'][d]['raw_pdb'], 2) for d in 'OCEAN'}
+                dm4_pp = {
+                    bm['dichotomies'][k]['pair']: round((xm['dichotomies'][k]['p_left'] - bm['dichotomies'][k]['p_left']) * 100.0, 2)
+                    for k in range(4)
+                }
+                deltas[m] = {
+                    'big5_pct': db5_pct,
+                    'big5_raw_pdb': db5_raw,
+                    'mbti4_pp': dm4_pp,
+                    'max_abs_b5_pct': round(max(abs(v) for v in db5_pct.values()), 1),
+                    'max_abs_b5_raw': round(max(abs(v) for v in db5_raw.values()), 2),
+                    'max_abs_m4_pp': round(max(abs(v) for v in dm4_pp.values()), 2),
+                    'mbti_flipped': bool(xm['mbti_type'] != bm['mbti_type']),
+                    'wing_flipped': bool(xm['ennea_wing'] != bm['ennea_wing']),
+                    'mbti_pair': f"{bm['mbti_type']} → {xm['mbti_type']}",
+                    'wing_pair': f"{bm['ennea_wing']} → {xm['ennea_wing']}",
+                }
+            x['deltas'] = deltas
+
+        # Sensitivity summary across nuisance items (keeping baseline estimate primary)
+        nuis = [x for x in scored_items if x['id'] != base_item['id'] and x['kind'] == 'nuisance']
+        summary = {}
+        for m in model_keys:
+            pool_items = [base_item] + nuis
+            b5_bands = {}
+            for d in 'OCEAN':
+                pcts = [x['models'][m]['big5'][d]['pct'] for x in pool_items]
+                raws = [x['models'][m]['big5'][d]['raw_pdb'] for x in pool_items]
+                b5_bands[d] = {
+                    'base_pct': base_item['models'][m]['big5'][d]['pct'],
+                    'min_pct': round(min(pcts), 1),
+                    'max_pct': round(max(pcts), 1),
+                    'span_pct': round(max(pcts) - min(pcts), 1),
+                    'base_raw_pdb': base_item['models'][m]['big5'][d]['raw_pdb'],
+                    'span_raw_pdb': round(max(raws) - min(raws), 2),
+                }
+            m4_bands = {}
+            for k in range(4):
+                pair = base_item['models'][m]['dichotomies'][k]['pair']
+                ps = [round(x['models'][m]['dichotomies'][k]['p_left'] * 100.0, 1) for x in pool_items]
+                m4_bands[pair] = {'base_p': ps[0], 'min_p': min(ps), 'max_p': max(ps), 'span_pp': round(max(ps) - min(ps), 1)}
+            mbti_flips = sum(1 for x in nuis if x['deltas'][m]['mbti_flipped'])
+            wing_flips = sum(1 for x in nuis if x['deltas'][m]['wing_flipped'])
+            worst_b5 = max((x['deltas'][m]['max_abs_b5_pct'] for x in nuis), default=0.0)
+            worst_m4 = max((x['deltas'][m]['max_abs_m4_pp'] for x in nuis), default=0.0)
+            flags = []
+            if worst_b5 >= 15.0:
+                flags.append(f'BIG5_SENSITIVE (±{worst_b5:.1f} pct pts)')
+            if mbti_flips > 0:
+                flags.append(f'MBTI_UNSTABLE ({mbti_flips}/{len(nuis)} flips)')
+            if wing_flips > 0:
+                flags.append(f'WING_UNSTABLE ({wing_flips}/{len(nuis)} flips)')
+            summary[m] = {
+                'n_nuisance': len(nuis),
+                'big5_bands': b5_bands,
+                'mbti4_bands': m4_bands,
+                'mbti_flips': mbti_flips,
+                'wing_flips': wing_flips,
+                'worst_abs_b5_pct': round(worst_b5, 1),
+                'worst_abs_m4_pp': round(worst_m4, 2),
+                'flags': flags,
+                'stable': len(flags) == 0,
+            }
+
+        return {
+            'ensemble_label': ens_label,
+            'weights': weights,
+            'baseline_id': base_item['id'],
+            'total_chunks': len(flat_chunks),
+            'latency_ms': round((time.time() - t0) * 1000, 1),
+            'items': scored_items,
+            'summary': summary,
         }
 
     def stress_test_sentences(self, raw_text: str, model_pref: str | None = None):
@@ -867,6 +1037,16 @@ def make_handler(engine: LiveEngine):
             body = json.loads(self.rfile.read(n).decode('utf-8')) if n else {}
             if path == '/api/assess':
                 self.send_json(engine.assess(body.get('text', '')))
+            elif path == '/api/assess_batch':
+                if body.get('auto_probes') and body.get('text'):
+                    items = generate_live_probes(body['text'], include_positive_controls=bool(body.get('include_positive_controls')))
+                elif 'items' in body:
+                    items = body['items']
+                elif 'texts' in body:
+                    items = [{'id': f'item_{i}', 'kind': 'baseline' if i == 0 else 'nuisance', 'text': t} for i, t in enumerate(body['texts'])]
+                else:
+                    items = []
+                self.send_json(engine.assess_batch(items, body.get('baseline_id'), body.get('models')))
             elif path == '/api/stress':
                 self.send_json(engine.stress_test_sentences(body.get('text', ''), body.get('model')))
             elif path == '/api/game/reveal':

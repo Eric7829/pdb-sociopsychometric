@@ -317,6 +317,7 @@
             <div class="btn-row">
               <button class="btn-black" id="assessBtn" onclick="runAssess()">Assess Specimen →</button>
               <button class="btn-outline" id="stressBtn" onclick="runStress()">Find Weak Sentences</button>
+              <button class="btn-outline" id="cfBtn" onclick="runCounterfactuals()">Counterfactual Probe (6×)</button>
               <span class="mono" id="latencyBadge" style="font-size:11px; color:var(--muted);"></span>
             </div>
             <div id="inputWarnings"></div>
@@ -343,6 +344,20 @@
               Sentences sorted by how strongly removing them shifts the model's prediction. Great for catching brittle keyword shortcuts.
             </p>
             <div id="stressList"></div>
+          </div>
+
+          <!-- Loop 1 Counterfactual Robustness Probe -->
+          <div class="card-soft" id="cfCard" style="display:none;">
+            <div class="section-label" style="margin-bottom:8px;">
+              <span class="diamond" style="background: var(--Ne);"></span>
+              <span class="mono" id="cfHeader">Loop 1 · Counterfactual Robustness</span>
+            </div>
+            <p style="font-size:12px; color:#525252; margin-bottom:10px;">
+              Scores 6 behavior-preserving nuisance rewrites in one batched pass to separate genuine cognitive markers from register, framing, and lexical shortcuts. Baseline prediction stays primary.
+            </p>
+            <div id="cfFlags" class="badge-row" style="margin-bottom:10px;"></div>
+            <div id="cfBands" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(108px,1fr)); gap:6px; margin-bottom:12px;"></div>
+            <div id="cfList"></div>
           </div>
         </div>
 
@@ -810,6 +825,67 @@ async function runStress() {
     }).join('');
   } finally {
     btn.disabled = false; btn.textContent = 'Find Weak Sentences';
+  }
+}
+
+async function runCounterfactuals() {
+  const text = document.getElementById('inputText').value.trim();
+  if (!text) return;
+  const btn = document.getElementById('cfBtn');
+  btn.disabled = true; btn.textContent = 'Probing 6×...';
+  try {
+    const r = await fetch('/api/assess_batch', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({text, auto_probes:true}),
+    });
+    const d = await r.json();
+    const card = document.getElementById('cfCard');
+    card.style.display = 'block';
+    if (d.error) {
+      document.getElementById('cfFlags').innerHTML = '';
+      document.getElementById('cfBands').innerHTML = '';
+      document.getElementById('cfList').innerHTML = `<div class="warn-box">${d.error}</div>`;
+      return;
+    }
+    const mKey = d.summary[activeModelKey] ? activeModelKey : 'ensemble';
+    const sm = d.summary[mKey];
+    document.getElementById('cfHeader').textContent = `Loop 1 · Counterfactual Robustness (${mKey} · ${d.latency_ms} ms)`;
+    document.getElementById('cfFlags').innerHTML = sm.stable
+      ? `<span class="pill mono" style="background:#D9FBE4;">STABLE · 0 flips · worst ±${sm.worst_abs_b5_pct} pct</span>`
+      : sm.flags.map(f => `<span class="pill tag-red mono">${f}</span>`).join('');
+
+    const traits = [['O','Openness'],['C','Conscientiousness'],['E','Extraversion'],['A','Agreeableness'],['N','Neuroticism']];
+    document.getElementById('cfBands').innerHTML = traits.map(([k, nm]) => {
+      const b = sm.big5_bands[k];
+      const hot = b.span_pct >= 15;
+      return `<div style="background:#fff; border:1px solid ${hot?'#ef4444':'#e5e5e5'}; border-radius:10px; padding:7px 9px;">
+        <div class="mono" style="font-size:10px; color:var(--muted);">${k} · ${nm.slice(0,5)}</div>
+        <div class="mono" style="font-size:13px; font-weight:700;">${b.base_pct.toFixed(0)}% <span style="font-size:10px; color:${hot?'#dc2626':'#525252'};">[${b.min_pct.toFixed(0)}–${b.max_pct.toFixed(0)}]</span></div>
+        <div class="mono" style="font-size:10px; color:var(--muted);">span ${b.span_pct.toFixed(1)} · raw ±${(b.span_raw_pdb/2).toFixed(1)}</div>
+      </div>`;
+    }).join('');
+
+    const nuis = d.items.filter(x => x.kind === 'nuisance').sort((a,b) => b.deltas[mKey].max_abs_b5_pct - a.deltas[mKey].max_abs_b5_pct);
+    document.getElementById('cfList').innerHTML = nuis.map(x => {
+      const dm = x.deltas[mKey];
+      const dg = x.deltas['gte_distilled'];
+      const sev = dm.max_abs_b5_pct >= 15 || dm.mbti_flipped ? '#FFB4B4' : (dm.max_abs_b5_pct >= 8 ? '#FFF8B4' : '#D9FBE4');
+      const topT = Object.entries(dm.big5_pct).sort((a,b) => Math.abs(b[1]) - Math.abs(a[1]))[0];
+      const topM = Object.entries(dm.mbti4_pp).sort((a,b) => Math.abs(b[1]) - Math.abs(a[1]))[0];
+      return `<div class="sent-card" style="border-left-color:${dm.max_abs_b5_pct>=15?'#000':'#a3a3a3'}; background:${sev}26;">
+        <div style="font-size:12.5px; font-weight:600;">${x.label} <span style="font-weight:400; color:#525252;">— ${x.desc}</span></div>
+        <div class="sent-meta mono">
+          <span class="pill" style="background:${sev};">Big5 ${topT[1]>=0?'+':''}${topT[1]} ${topT[0]}</span>
+          <span class="pill">MBTI ${topM[0]} ${topM[1]>=0?'+':''}${topM[1]}pp</span>
+          <span class="pill ${dm.mbti_flipped?'tag-red':''}">${dm.mbti_pair}</span>
+          <span class="pill ${dm.wing_flipped?'tag-red':''}">Wing ${dm.wing_pair}</span>
+          ${dg && mKey !== 'gte_distilled' ? `<span class="pill" style="opacity:0.75;">GTE Diag ±${dg.max_abs_b5_pct}</span>` : ''}
+        </div>
+      </div>`;
+    }).join('');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Counterfactual Probe (6×)';
   }
 }
 
