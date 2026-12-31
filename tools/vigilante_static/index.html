@@ -137,6 +137,20 @@
     cursor: pointer; transition: all 0.15s;
   }
   .btn-outline:hover { background: #000; color: #fff; }
+  .btn-mic {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: #fff; color: #000; border: 1.5px solid #000; border-radius: 999px;
+    padding: 5px 12px; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+    cursor: pointer; transition: all 0.15s;
+  }
+  .btn-mic:hover { background: #000; color: #fff; }
+  .btn-mic.recording {
+    background: #dc2626; color: #fff; border-color: #dc2626;
+    box-shadow: 0 0 0 3px rgba(220,38,38,0.22);
+  }
+  .btn-mic.recording .mic-dot { background: #fff; animation: pulse 1s infinite; }
+  .btn-mic:disabled { opacity: 0.55; cursor: wait; }
+  .mic-dot { width: 7px; height: 7px; border-radius: 50%; background: #dc2626; display: inline-block; }
 
   /* Model Selector Bar */
   .model-switch { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 18px; }
@@ -299,11 +313,17 @@
         <!-- LEFT COLUMN: INPUT & DIAGNOSTICS -->
         <div style="display:flex; flex-direction:column; gap:18px;">
           <div class="card">
-            <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:10px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
               <h2 style="font-size:18px; font-weight:900; text-transform:uppercase; letter-spacing:0.06em;">Input Specimen</h2>
-              <span class="mono" id="wordCounter" style="font-size:11px; color:var(--muted);">0 words</span>
+              <div style="display:flex; align-items:center; gap:10px;">
+                <button type="button" class="btn-mic mono" id="micBtn" onclick="toggleDictation()" title="Local Whisper Small (CPU) speech-to-text · Alt+M">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+                  <span id="micLabel">Talk</span>
+                </button>
+                <span class="mono" id="wordCounter" style="font-size:11px; color:var(--muted);">0 words</span>
+              </div>
             </div>
-            <textarea id="inputText" placeholder="Paste any self-description, rant, journal entry, Reddit comment, non-English blurb, or adversarial prompt to probe the model's predictions and weaknesses..."></textarea>
+            <textarea id="inputText" placeholder="Paste or click Talk (Alt+M) to dictate any self-description, rant, journal entry, Reddit comment, non-English blurb, or adversarial prompt..."></textarea>
 
             <div class="presets">
               <button class="preset-btn" onclick="loadPreset('stream')">Stream of Consciousness</button>
@@ -596,6 +616,104 @@ function updateWordCount() {
   document.getElementById('wordCounter').textContent = `${n} words`;
 }
 document.getElementById('inputText').addEventListener('input', updateWordCount);
+
+// Local Whisper Small (CPU) talk-to-type dictation
+let micRecorder = null;
+let micStream = null;
+let micChunks = [];
+let micTimer = null;
+let micStartTs = 0;
+
+function _setMicUI(state, label) {
+  const btn = document.getElementById('micBtn');
+  const lbl = document.getElementById('micLabel');
+  if (!btn || !lbl) return;
+  btn.classList.toggle('recording', state === 'recording');
+  btn.disabled = (state === 'transcribing');
+  lbl.innerHTML = state === 'recording'
+    ? `<span class="mic-dot"></span> ${label || '0:00 · Stop'}`
+    : (label || 'Talk');
+}
+
+function _insertDictatedText(transcript) {
+  const ta = document.getElementById('inputText');
+  const clean = (transcript || '').trim();
+  if (!clean) return;
+  const start = ta.selectionStart ?? ta.value.length;
+  const end = ta.selectionEnd ?? ta.value.length;
+  const before = ta.value.slice(0, start);
+  const after = ta.value.slice(end);
+  const padL = (before.length && !/\s$/.test(before)) ? ' ' : '';
+  const padR = (after.length && !/^\s/.test(after)) ? ' ' : '';
+  ta.value = before + padL + clean + padR + after;
+  const pos = before.length + padL.length + clean.length;
+  ta.focus();
+  ta.setSelectionRange(pos, pos);
+  updateWordCount();
+}
+
+async function toggleDictation() {
+  const warnEl = document.getElementById('inputWarnings');
+  if (micRecorder && micRecorder.state === 'recording') {
+    micRecorder.stop();
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    warnEl.innerHTML = `<div class="warn-box">Microphone API unavailable in this browser context (requires localhost or HTTPS).</div>`;
+    return;
+  }
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const prefTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+    const mimeType = (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported)
+      ? (prefTypes.find(t => MediaRecorder.isTypeSupported(t)) || '')
+      : '';
+    micChunks = [];
+    micRecorder = mimeType ? new MediaRecorder(micStream, { mimeType }) : new MediaRecorder(micStream);
+    micRecorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) micChunks.push(e.data); };
+    micRecorder.onstop = async () => {
+      clearInterval(micTimer);
+      if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+      const blob = new Blob(micChunks, { type: micRecorder.mimeType || 'audio/webm' });
+      micRecorder = null;
+      _setMicUI('transcribing', 'Transcribing...');
+      try {
+        const r = await fetch('/api/transcribe', {
+          method: 'POST',
+          headers: { 'Content-Type': blob.type || 'audio/webm' },
+          body: blob,
+        });
+        const d = await r.json();
+        if (d.error) {
+          warnEl.innerHTML = `<div class="warn-box">${d.error}</div>`;
+        } else if (d.text) {
+          _insertDictatedText(d.text);
+          document.getElementById('latencyBadge').textContent = `Whisper · ${d.latency_ms} ms · ${(d.language || 'en').toUpperCase()}`;
+        } else {
+          warnEl.innerHTML = `<div class="warn-box">No speech detected in clip — try speaking a bit closer to the mic.</div>`;
+        }
+      } catch (err) {
+        warnEl.innerHTML = `<div class="warn-box">Transcription request failed: ${err.message}</div>`;
+      } finally {
+        _setMicUI('idle', 'Talk');
+      }
+    };
+    micRecorder.start(250);
+    micStartTs = Date.now();
+    _setMicUI('recording', '0:00 · Stop');
+    micTimer = setInterval(() => {
+      const sec = Math.floor((Date.now() - micStartTs) / 1000);
+      const m = Math.floor(sec / 60), s = String(sec % 60).padStart(2, '0');
+      _setMicUI('recording', `${m}:${s} · Stop`);
+    }, 500);
+  } catch (err) {
+    warnEl.innerHTML = `<div class="warn-box">Mic access error: ${err.message}</div>`;
+    _setMicUI('idle', 'Talk');
+  }
+}
+document.addEventListener('keydown', (e) => {
+  if (e.altKey && (e.key === 'm' || e.key === 'M')) { e.preventDefault(); toggleDictation(); }
+});
 
 async function pollStatus() {
   try {

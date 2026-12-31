@@ -16,7 +16,10 @@ import mimetypes
 from pathlib import Path
 import pickle
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -139,6 +142,8 @@ class LiveEngine:
     """Thread-safe hot-reloading engine hosting Qwen3.5-4B INT8 Distilled + GTE-ModernBERT Distilled + Clean TF-IDF."""
     def __init__(self):
         self.lock = threading.Lock()
+        self.whisper_lock = threading.Lock()
+        self.whisper_model = None
         self.dev = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         self.tfidf = None
         self.neural = {}  # name -> {'model', 'tok', 'meta', 'mtime', 'is_v2'}
@@ -565,6 +570,71 @@ class LiveEngine:
                     ens_raw[lk] = sum((w / nsum) * per_model_raw[m][lk] for m, w in neural_w.items())
             ens_raw['facet_keys'] = per_model_raw[next(iter(neural_w))]['facet_keys']
         return ens_raw, weights, ens_label
+
+    def _get_whisper(self):
+        if self.whisper_model is None:
+            from faster_whisper import WhisperModel
+            print('[panel] Loading faster-whisper small (INT8 CPU)...', flush=True)
+            self.whisper_model = WhisperModel('small', device='cpu', compute_type='int8', cpu_threads=4)
+            print('[panel] Ready: whisper_small_cpu', flush=True)
+        return self.whisper_model
+
+    def transcribe(self, audio_bytes: bytes, content_type: str = '') -> dict:
+        """Transcribe browser-recorded audio locally on CPU with faster-whisper small INT8 (0 GPU VRAM)."""
+        t0 = time.time()
+        if not audio_bytes or len(audio_bytes) < 256:
+            return {'error': 'No audio recorded. Hold/click Talk and speak for at least a second.'}
+        if len(audio_bytes) > 25 * 1024 * 1024:
+            return {'error': 'Audio clip too large (25 MB max).'}
+        ffmpeg_bin = shutil.which('ffmpeg') or (r'C:\ffmpeg\bin\ffmpeg.exe' if Path(r'C:\ffmpeg\bin\ffmpeg.exe').exists() else None)
+        if not ffmpeg_bin:
+            return {'error': 'ffmpeg not found on PATH; cannot decode browser audio.'}
+        ct = (content_type or '').lower()
+        ext = '.webm'
+        if 'mp4' in ct or 'm4a' in ct or 'aac' in ct:
+            ext = '.mp4'
+        elif 'ogg' in ct:
+            ext = '.ogg'
+        elif 'wav' in ct:
+            ext = '.wav'
+        elif 'mpeg' in ct or 'mp3' in ct:
+            ext = '.mp3'
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tf:
+                tf.write(audio_bytes)
+                tmp_path = tf.name
+            proc = subprocess.run(
+                [ffmpeg_bin, '-hide_banner', '-loglevel', 'error', '-y', '-i', tmp_path,
+                 '-vn', '-ac', '1', '-ar', '16000', '-f', 'f32le', 'pipe:1'],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+            )
+            if proc.returncode != 0 or not proc.stdout:
+                err_msg = proc.stderr.decode('utf-8', 'ignore').strip() or 'Empty audio decode'
+                return {'error': f'Audio decode failed: {err_msg[:180]}'}
+            audio = np.frombuffer(proc.stdout, dtype=np.float32).copy()
+            dur_s = len(audio) / 16000.0
+            if dur_s < 0.15:
+                return {'error': 'Recording too short to transcribe.'}
+            with self.whisper_lock:
+                model = self._get_whisper()
+                segs, info = model.transcribe(audio, beam_size=3, vad_filter=True)
+                text = ' '.join(s.text.strip() for s in segs if s.text and s.text.strip()).strip()
+            return {
+                'text': text,
+                'language': getattr(info, 'language', 'en'),
+                'language_prob': round(float(getattr(info, 'language_probability', 0.0)), 3),
+                'duration_s': round(dur_s, 2),
+                'latency_ms': round((time.time() - t0) * 1000, 1),
+            }
+        except Exception as e:
+            return {'error': f'Transcription failed: {e}'}
+        finally:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
     def assess(self, raw_text: str, scrub_demographics: bool = True):
         self.refresh_models()
@@ -1114,6 +1184,10 @@ def make_handler(engine: LiveEngine):
         def do_POST(self):
             path = self.path.split('?', 1)[0]
             n = int(self.headers.get('Content-Length', '0'))
+            if path == '/api/transcribe':
+                raw_audio = self.rfile.read(n) if n else b''
+                self.send_json(engine.transcribe(raw_audio, self.headers.get('Content-Type', '')))
+                return
             body = json.loads(self.rfile.read(n).decode('utf-8')) if n else {}
             if path == '/api/assess':
                 self.send_json(engine.assess(body.get('text', ''), scrub_demographics=bool(body.get('scrub_demographics', True))))
