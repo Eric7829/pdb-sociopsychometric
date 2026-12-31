@@ -19,84 +19,105 @@
 ![Whisper](https://img.shields.io/badge/Whisper-Local%20CPU%20Voice-10B981)
 ![Tests](https://img.shields.io/badge/tests-176%20passing-brightgreen)
 
-<!-- 🎬 Drop GitHub video demo link here once recorded -->
+<!-- 🎬 Video demo coming soon -->
 
 </div>
 
 ---
 
-## ⚡ The Headline Numbers
+## ⚡ Headlines
 
-- 🏆 **4B local model beats my own 14B teacher AND published SOTA — zero-shot:** On `essays-big5` (**2,467 real human essays + questionnaires**), my model never saw a single essay yet hits **`59.34%` accuracy (`0.6324` AUC)** — beating Majumder et al. (2017, `58.8%` *trained on Essays*) and my own `Qwen3-14B` teacher (`58.98%`).
-- 💀 **Couldn't afford the VRAM for a real BF16 `Qwen3.5-4B` (`8.41 GB` vs. my 8 GB laptop):** So I distilled `Qwen3-14B → Qwen3.5-4B` on **`$17.90`** of Runpod A100 compute and wrote custom dependency-free PyTorch **INT8** quantization (**`5.15 GB` VRAM**, `< 0.1%` error vs. BF16, **2.5× tighter** than FP8).
-- 🔪 **Closed-form linear algebra surgery (`0 ms` overhead):** Found 4 noisy bottleneck directions drowning out Openness, projected them down directly in the weight matrix, and jumped zero-shot Openness AUC **`0.604 → 0.672`** while cutting cross-trait interference **`-61%`**.
-- 🔢 **Enneagram from Big Five alone beats paid tests:** Using zero Enneagram questions, my model hits **`43.8%` top-1 / `74.4%` top-3** (`45.4%` on subtype-eligible profiles) — beating **Riso-Hudson RHETI (`27%`)**, **Wagner WEPSS (`33%`)**, and even how often those two commercial tests agree with each other (**`42%`**).
-- 🕵️ **Caught the shortcuts every "AI typed me" demo hides:** Leaving `"I'm an INFJ"` in text fakes a **+18 pt** jump (`30% → 48%`), and `(19F)` / `Gender: Female` tags shift `T/F` by **+7–14 pp**. Everything here runs on scrubbed text, audited with a **200-author counterfactual stress test** (`2,200` evals).
-- 🎙️ **Full offline Psychometric Workbench:** Paste or **talk-to-type** (local CPU Whisper, `0 MB` GPU VRAM) and get Big Five, 30 facets, MBTI, Enneagram wings, 27 Naranjo subtypes, sentence attribution, a **`695 ms` 6× counterfactual stability probe**, and a blind typing minigame.
+- 🏆 **4B local model beats my 14B teacher AND supervised SOTA — zero-shot:** On `essays-big5` (2,467 real human essays), my offline model hits **`59.34%` accuracy (`0.632` AUC)** without ever seeing an essay — beating Majumder et al. (2017, `58.8%` trained on Essays) and my own `Qwen3-14B` teacher (`58.98%`).
+- 💀 **Couldn't afford the VRAM for a real BF16 `Qwen3.5-4B` (`8.41 GB` vs. my 8 GB laptop):** So I distilled `Qwen3-14B → Qwen3.5-4B` on **`$17.90`** of Runpod A100 compute and wrote custom PyTorch **INT8** quantization (**`5.15 GB` VRAM**, `< 0.1%` error vs. BF16, **2.5× tighter** than FP8).
+- 🔪 **Closed-form weight surgery (`0 ms` added latency):** Projected 4 noisy directions out of the output head weights and jumped zero-shot Openness AUC **`0.604 → 0.672`** while cutting cross-trait bias **`-61%`**.
+- 🔢 **Enneagram from Big Five alone beats paid tests:** Hits **`43.8%` top-1 / `74.4%` top-3** with zero Enneagram questions — beating **Riso-Hudson RHETI (`27%`)**, **Wagner WEPSS (`33%`)**, and how often those two paid tests agree (**`42%`**).
+- 🎙️ **Full offline Psychometric Lab:** Paste or **talk-to-type** (local CPU Whisper) to get Big Five, 30 facets, MBTI, Enneagram wings, 27 Naranjo subtypes, sentence attribution, and a **`695 ms` 6× counterfactual stability probe**.
 
 ---
 
-## 📊 Results (Charts > Walls of Text)
+## 1. Zero-Shot Big Five on 2,467 Human Essays
 
-### 1. Zero-shot Big Five on 2,467 real human essays
 ![Zero-shot Big Five on 2,467 Essays](docs/img/essays-big5.svg)
-<sub>Published models trained directly on Essays. Mine trained only on scrubbed PDB profiles and ran 100% zero-shot.</sub>
 
-### 2. Linear algebra head surgery: unlocking Openness at zero runtime cost
-![Closed-form Rank-4 Weight-Space Surgery](docs/img/loop2-head-surgery.svg)
-<sub>4 loud directions hogged 82.8% of the bottleneck and drowned out Openness. Dampening them in the saved weights fixed it with 0 ms added latency.</sub>
+The production model (`Qwen3.5-4B INT8`) trains only on scrubbed Personality Database profiles. It never sees a single essay during training. It still scores `59.34%` accuracy (`0.632` AUC) against real human questionnaires, and it beats both the `Qwen3-14B` teacher and supervised baselines.
 
-### 3. Counterfactual stress test (2,200 evals): why I deleted my 149M encoder
-![Loop 1 Counterfactual SNR Benchmark](docs/img/counterfactual-snr.svg)
-<sub>6 phrasing rewrites that shouldn't change your personality vs. real trait edits that should. GTE flipped 53.5% of MBTI types → evicted to 0% weight.</sub>
-
-### 4. From frozen embeddings (v0.3) to calibrated 4B INT8 (v2.2.2)
-![Model Evolution v0.3 to v2.2.2](docs/img/v2-progression.svg)
-<sub>Held-out 5-fold CV: 250w excerpt Big Five ρ jumped +0.227 (p < 0.0001), 4B Enneagram beat the 14B teacher, and Sensor recall nearly doubled.</sub>
-
-### 5. Predicting Enneagram strictly from Big Five (vs. paid tests)
-![Big Five to Enneagram vs RHETI and WEPSS](docs/img/enneagram-vs-rheti.svg)
-
-![Enneagram Big Five fingerprint heatmap](docs/img/enneagram-big5.svg)
-
-### 6. Exact 16-type MBTI & how voters vs. AI make opposite mistakes
-![Exact 16-type MBTI accuracy](docs/img/mbti-accuracy.svg)
-
-![Crowd vs model near-miss function flips](docs/img/function-flips.svg)
+**Real-world application:** Teams can infer stable personality traits directly on user devices with zero cloud API fees. No private text leaves the machine. This supports adaptive tutoring, personalized interfaces, and privacy-first behavioral analytics.
 
 ---
 
-## 🧬 Blind Stress Tests (Names & Typology Stripped)
+## 2. Closed-Form Weight Surgery
 
-Built a multi-agent research pipeline (Claude Sonnet + 4 parallel Haikus reading only primary interviews/game scripts, zero typology sites) to test v2.2.2 completely blind:
+![Closed-form Rank-4 Weight Surgery](docs/img/loop2-head-surgery.svg)
 
-| Blind Subject (1,500w+ interview/canon) | Public PDB Crowd | **My Local 4B Model (Blind)** | Names Stripped Control | 6× Rewrite Flips |
+Four high-variance directions dominated `82.8%` of the 512-dim bottleneck and pushed Agreeableness bias into Openness. I applied a closed-form orthogonal projection directly to the saved output weights. Zero-shot Openness AUC rose from `0.604` to `0.672`, Neuroticism rose from `0.603` to `0.618`, and inference time stayed identical (`0 ms` overhead).
+
+**Real-world application:** Engineers can remove dataset skew inside linear output heads without expensive retraining. This pattern applies to any fine-tuned classifier that inherits bias from small or skewed community data.
+
+---
+
+## 3. Counterfactual Stress Testing
+
+![Counterfactual Stress Test](docs/img/counterfactual-snr.svg)
+
+Accuracy alone hides fragile models. I tested every candidate model on 200 authors across 11 variants (`2,200` evaluations): 6 wording rewrites that must not change traits, plus real behavioral edits that must change traits. `Qwen3.5-4B INT8` achieved an `11.5×` signal-to-nuisance ratio. The smaller `149M` GTE model flipped `53.5%` of MBTI types on simple rewrites, so I removed it from the production ensemble.
+
+**Real-world application:** Pairing invariance tests with positive controls creates a fast CI gate for NLP systems. It blocks brittle models that break when users change tone, formatting, or phrasing.
+
+---
+
+## 4. Enneagram From Big Five Alone
+
+![Enneagram From Big Five](docs/img/enneagram-vs-rheti.svg)
+
+![Enneagram Big Five Fingerprints](docs/img/enneagram-big5.svg)
+
+The production tabular ensemble reads only 30 Big Five facets and predicts all 9 Enneagram cores and 27 Naranjo subtypes. It scores `43.8%` top-1 (`74.4%` top-3) on 1,278 profiles, and `51.1%` top-3 across all 27 subtypes. It outperforms commercial Enneagram questionnaires (`RHETI 27%`, `WEPSS 33%`) without asking a single Enneagram question.
+
+**Real-world application:** One open-source Big Five instrument can translate cleanly into multiple typology frameworks. Consumer apps and coaching platforms can replace redundant 140-item surveys with one unified trait profile.
+
+---
+
+## 5. MBTI Matching & Shortcut Detection
+
+![Exact 16-Type MBTI Match](docs/img/mbti-accuracy.svg)
+
+Leaving explicit self-labels (`"I'm an INFJ"`) in raw text inflates accuracy by `18` points (`30% → 48%`). Explicit gender tags (`19F`, `Gender: Female`) also shift Thinking/Feeling scores by `7` to `14` points. The production pipeline strips typology labels and demographic metadata before inference, and it adjusts class priors so Sensor types are not suppressed.
+
+**Real-world application:** Language models copy explicit labels and demographic shortcuts instead of reading user behavior. Automated text scrubbing and prior calibration prevent demographic stereotyping in user-facing AI tools.
+
+---
+
+## 6. Blind Persona Verification
+
+To verify that the production model reads behavior instead of memorized names, I generated clean 21-question personas from primary interviews and game text with all typology sites excluded. I then stripped all proper nouns as a control.
+
+| Blind Subject | Public Crowd | Production Model (Blind) | Names Removed | 6× Rewrite Flips |
 |---|---|---|---|---|
-| **Elon Musk** | `INTJ` / `INTP` · `5w6` · `5–1–3` | **`INTJ` / `INTP`** · **`5w6`** · **`5–1–3`** · `Intellect 93%` | Same (`Δ ≤ 2.5` pct) | **`0/6`** |
-| **Ruan Mei** (*Honkai: Star Rail*) | `INFJ` (`F 53%` coin-flip) · `IN(T)` | **`INTJ` (`22.9%`) / `INTP` (`15.5%`)** >> `INFJ` (`8.7%`) · **`5w6`** | **`INTJ` / `5w6`** (`Δ ≤ 1.6` pct) | **`0/6`** |
+| **Elon Musk** | `INTJ` / `INTP` · `5w6` | `INTJ` / `INTP` · `5w6` · `Intellect 93%` | Same (`Δ ≤ 2.5` pct) | `0/6` |
+| **Ruan Mei** (*Honkai: Star Rail*) | `INFJ` (`F 53%`) · `IN(T)` | `INTJ` (`22.9%`) / `INTP` (`15.5%`) · `5w6` | Same (`Δ ≤ 1.6` pct) | `0/6` |
 
-*(Honest blind spot caught in testing: deadpan opposite-day sarcasm still flips the 4B base encoder — logged in the [v3 roadmap](docs/plans/2026-12-31-v3-training-roadmap.md) with synthetic sarcasm-consistency training.)*
+**Real-world application:** Entity-anonymized evaluation separates real behavioral reasoning from celebrity memorization. Known limitation: deadpan opposite-day sarcasm still flips the base encoder; v3 adds synthetic sarcasm pairs to fix this.
 
 ---
 
-## 🛠️ How It Works
+## 7. Production Architecture
 
 ```mermaid
 flowchart LR
     A[PDB API<br/>1,783 profiles] -->|Playwright + SHA-256 replay| B[(DuckDB)]
-    B --> C[Typology & Gender<br/>Scrubber]
+    B --> C[Label & Gender<br/>Scrubber]
     C --> D[AI Psych Lab<br/>IPIP-120 + Form M]
     D --> E[Qwen3-14B Teacher<br/>Runpod A100 · $17.90]
-    E -->|Distill + Custom INT8| F[Qwen3.5-4B Local<br/>5.15 GB VRAM]
-    F --> G[Rank-4 Head Surgery<br/>+ OOF Prior Cal]
-    G --> H[Vigilante Lab UI<br/>6× Probes · Whisper Voice · Arena]
+    E -->|Distill + Custom INT8| F[Qwen3.5-4B Prod<br/>5.15 GB VRAM]
+    F --> G[Rank-4 Weight Surgery<br/>+ OOF Prior Calibration]
+    G --> H[Vigilante Lab UI<br/>6× Probes · Whisper CPU · Arena]
 ```
 
-Inspired by Stanford's [Generative Agent Simulations of 1,000 People](https://arxiv.org/abs/2411.10109) (Park et al., 2024) — except instead of paying for cloud LLM calls every time, the agent is just the teacher and the **offline 4B model is the product**.
+This system adapts Stanford's generative-agent method ([Park et al., 2024](https://arxiv.org/abs/2411.10109)). The LLM agent acts only as the offline teacher. The quantized 4B model runs locally as the production engine.
 
 ---
 
-## 🚀 Run It Locally
+## Run Locally
 
 ```powershell
 python -m venv .venv
@@ -105,10 +126,10 @@ python -m venv .venv
 .venv\Scripts\python tools/vigilante_panel.py --port 8788
 ```
 
-Open `http://127.0.0.1:8788` — paste text or hit **Talk (`Alt+M`)** to dictate locally.
+Open `http://127.0.0.1:8788`. Paste text or press **Talk (`Alt+M`)** to transcribe speech locally on CPU with Whisper.
 
-**Deep dives for engineers:** [v2→v2.2.2 Engineering Log & Linear Algebra Study Guide](docs/results/2026-12-30-v2-engineering-log.md) · [Big Five → Enneagram & 27 Subtypes](docs/results/2026-12-30-big5-enneagram-v2.md) · [v3 Roadmap](docs/plans/2026-12-31-v3-training-roadmap.md) · [Technical Reference](docs/technical-reference.md)
+**Technical documentation:** [Engineering Decision Log](docs/results/2026-12-30-v2-engineering-log.md) · [Big Five → Enneagram Report](docs/results/2026-12-30-big5-enneagram-v2.md) · [v3 Roadmap](docs/plans/2026-12-31-v3-training-roadmap.md) · [Technical Reference](docs/technical-reference.md)
 
 ---
 
-<sub>**Privacy & Data:** Only public profiles were collected; raw text, databases, API keys, and licensed Form M items are git-ignored and stay local. All metrics are cross-validated or strictly zero-shot (`essays-big5`, N = 2,467) unless marked as a pilot. Charts generated by `tools/readme_charts.py`.</sub>
+<sub>**Data policy:** Only public forum profiles were collected. Raw text, databases, API keys, and licensed MBTI Form M items stay local and git-ignored. All metrics are cross-validated or strictly zero-shot (`essays-big5`, N = 2,467). Charts are generated by `tools/readme_charts.py`.</sub>
